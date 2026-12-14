@@ -1,5 +1,5 @@
 /**
- * Quantumult X 资源解析器（MinimaxFlora 版） ⟦2026-12-15⟧
+ * Quantumult X 资源解析器（MinimaxFlora 版） ⟦2026-12-15b⟧
  * 功能对标 KOP-XIAO/QuantumultX 的 resource-parser.js，独立实现。
  * 参考与致谢：Shawn (KOP-XIAO) 及原项目致谢名单。
  * 用法：在 Quantumult X 配置 [general] 加入

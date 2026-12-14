@@ -3,11 +3,9 @@
  * 功能对标 KOP-XIAO/QuantumultX 的 resource-parser.js，独立实现。
  * 参考与致谢：Shawn (KOP-XIAO) 及原项目致谢名单。
  * 用法：在 Quantumult X 配置 [general] 加入
- * resource_parser_url = http://qx.tatalvpai.vip/resource-parser.js
+ * resource_parser_url = https://qx.tatalvpai.vip/resource-parser.js
  * 参数写在订阅链接 # 后，& 连接，如 #emoji=1&tfo=1&in=香港+台湾
  */
-"use strict";
-
 var $parser = $parser || {};
 /* Parser Helper 协议要求三个函数自包含：Quantumult X 会单独抽取函数执行，
    不能依赖外部作用域的变量或函数（否则真机报 Result type error）。
@@ -3362,7 +3360,9 @@ function main() {
     }
 }
 
-if (typeof $resource !== "undefined" && typeof $done === "function") main();
+if (typeof $resource !== "undefined" && typeof $done === "function") {
+    try { main(); } catch (e) { $done({ error: "解析失败: " + (e && e.message ? e.message : e) }); }
+}
 if (typeof module !== "undefined" && module.exports) {
     module.exports = { parseParams: parseParams, convertURI: convertURI, parseNodes: parseNodes, processRules: processRules, processRules2: processRules2, parseYAML: parseYAML, applyPtn: applyPtn, applyNpt: applyNpt, b64encode: b64encode, b64decode: b64decode };
 }

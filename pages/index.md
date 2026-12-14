@@ -27,17 +27,17 @@ hero:
       link: /guide/params
 
 features:
-  - icon: 🛰️
+  - icon: i-ri-radar-line
     title: hero.features.subscriptions.title
     details: hero.features.subscriptions.details
     link: /guide/configuration
     linkText: hero.features.subscriptions.linkText
-  - icon: 🔎
+  - icon: i-ri-filter-3-line
     title: hero.features.filtering.title
     details: hero.features.filtering.details
     link: /guide/params
     linkText: hero.features.filtering.linkText
-  - icon: 🧭
+  - icon: i-ri-route-line
     title: hero.features.rules.title
     details: hero.features.rules.details
     link: /guide/examples

@@ -7,9 +7,10 @@ export default defineValaxyConfig<PressTheme.Config>({
   siteConfig: {
     lang: 'zh-CN',
     languages: ['zh-CN', 'en'],
-    title: $t('siteConfig.title'),
+    title: 'QuantumultX 资源解析器',
+    favicon: '/logo.svg',
     url: 'https://qx.tatalvpai.vip',
-    description: $t('siteConfig.description'),
+    description: 'Quantumult X 资源解析器：将其它格式的订阅、分流与重写规则转换为 Quantumult X 格式。',
     author: {
       name: 'MinimaxFlora',
       link: 'https://github.com/MinimaxFlora',
@@ -48,7 +49,7 @@ export default defineValaxyConfig<PressTheme.Config>({
       pattern: 'https://github.com/MinimaxFlora/QuantumultX/edit/main/:path',
     },
     footer: {
-      message: 'Quantumult X Resource Parser · Quantumult X 资源解析器 — an independent implementation, feature-matched to KOP-XIAO/QuantumultX · 独立实现，功能对标 KOP-XIAO/QuantumultX',
+      message: '独立实现，功能对标 KOP-XIAO/QuantumultX',
       copyright: `© ${new Date().getFullYear()} <a href="https://github.com/MinimaxFlora" target="_blank">MinimaxFlora</a>`,
     },
   },

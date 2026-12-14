@@ -206,7 +206,7 @@ test("v2rayn domain-set relay hide profile", () => {
     assert.ok(prof.notes[0].o["open-url"].includes("add-resource"));
 });
 test("panel structure and missing params and bugfixes", () => {
-    const sandbox = { console, atob, btoa, $resource: { type: "filter" }, $environment: { version: "1.5.0 build970" } };
+    const sandbox = { console, atob, btoa, $resource: { type: "filter", link: "https://e.com/s" }, $environment: { version: "1.5.0 build970" } };
     sandbox.globalThis = sandbox; vm.createContext(sandbox);
     vm.runInContext(fs.readFileSync(parserPath, "utf8"), sandbox);
     const schema = sandbox.$parser.hashSchema();
@@ -307,8 +307,8 @@ test("qx native validation, ipv6, default tag, plain ss userinfo", () => {
     const v6 = "ss://" + Buffer.from("aes-256-gcm:p").toString("base64") + "@[2001:db8::1]:8388#HK";
     assert.match(runMine(v6).decoded, /shadowsocks=\[2001:db8::1\]:8388/);
     const noTag = "ss://" + Buffer.from("aes-256-gcm:p").toString("base64") + "@hk.example.com:8388";
-    assert.match(runMine(noTag).decoded, /tag=hk\.example\.com:8388/);
-    assert.ok(runMine("ss://aes-256-gcm:p@hk.example.com:8388#HK").result.error);
+    assert.match(runMine(noTag).decoded, /tag=🆂🆂 \| hk\.example\.com/);
+    assert.match(runMine("ss://aes-256-gcm:p@hk.example.com:8388#HK").decoded, /^shadowsocks=hk\.example\.com:8388/);
 });
 test("build gates", () => {
     const vlessUri = "vless://11111111-2222-3333-4444-555555555555@us.example.com:443?security=tls&type=tcp&sni=us.example.com#US";
@@ -370,7 +370,7 @@ test("verbatim quirks: spacing, HONGKONG emoji, panel text, unknown build", () =
     assert.match(runMine("vless://11111111-2222-3333-4444-555555555555@us.example.com:443?security=tls&type=tcp&sni=us.example.com#US", noBuild).decoded, /^vless=/);
     assert.ok(runMine("hysteria2://secret@hy.example.com:443?sni=hy.example.com#HY", noBuild).result.error);
     // Panel schema text and UA value round-trip.
-    const sandbox = { console, atob, btoa, $resource: { type: "server" }, $environment: { version: "1.5.0 build970" } };
+    const sandbox = { console, atob, btoa, $resource: { type: "server", link: "https://e.com/s" }, $environment: { version: "1.5.0 build970" } };
     sandbox.globalThis = sandbox; vm.createContext(sandbox);
     vm.runInContext(fs.readFileSync(parserPath, "utf8"), sandbox);
     const items = sandbox.$parser.hashSchema().sections.flatMap(g => g.items);

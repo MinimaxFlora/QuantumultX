@@ -18,7 +18,7 @@ try {
 const parser = parserModule.exports;
 
 const ss = "ss://" + Buffer.from("aes-256-gcm:pass123").toString("base64") + "@hk.example.com:8388#香港 01";
-const vmess = "vmess://" + Buffer.from(JSON.stringify({ v: "2", ps: "日本 01", add: "jp.example.com", port: "443", id: "11111111-2222-3333-4444-555555555555", aid: "0", scy: "auto", net: "ws", host: "cdn.example.com", path: "/ws", tls: "tls", sni: "sni.example.com" })).toString("base64");
+const vmess = "vmess://" + Buffer.from(JSON.stringify({ v: "2", ps: "日本 01", add: "jp.example.com", port: "443", id: "11111111-2222-3333-4444-555555555555", aid: "0", scy: "auto", net: "ws", host: "cdn.example.com", path: "/ws", tls: "tls", sni: "cdn.example.com" })).toString("base64");
 const trojan = "trojan://secret@sg.example.com:443?sni=sg.example.com#新加坡 01";
 const vless = "vless://11111111-2222-3333-4444-555555555555@us.example.com:443?security=tls&type=ws&host=cdn.example.com&path=%2Fws&sni=us.example.com#美国 01";
 
@@ -141,15 +141,15 @@ test("clash yaml anchors flow providers mieru", () => {
     assert.match(runMine("proxies:\n  - name: MI\n    type: mieru\n    server: mi.example.com\n    port: 8964\n    username: u\n    password: p").decoded, /^mieru=mi\.example\.com:8964/);
 });
 test("mieru uri and unsupported protocols retry", () => {
-    assert.match(runMine("mierus://u:p@mi.example.com:8964?profile=default#MI").decoded, /^mieru=/);
-    assert.ok(runMine("tuic://uuid:p@tu.example.com:443#TU").result.retry);
+    assert.match(runMine("mierus://u:p@mi.example.com?profile=default&port=8964&protocol=TCP#MI").decoded, /^mieru=mi\.example\.com:8964/);
+    assert.ok(runMine("tuic://uuid:p@tu.example.com:443#TU").result.error);
     assert.ok(runMine("tuic://uuid:p@tu.example.com:443#TU", { ua: "Shadowrocket/1" }).result.error);
 });
 test("ptn npt placeholders sort sfilter srename", () => {
     const base = [ss, trojan].join("\n");
     assert.match(runMine(ss, { link: "https://e.com/s#ptn=3&npt=2" }).decoded, /tag=香港 ⓿❶|tag=.*❶/);
     assert.match(runMine(base, { link: "https://e.com/s#rename=@|$type2-$index1-$emoji1-$tag" }).decoded, /\|🅢🅢-①-🇭🇰-test/);
-    const sorted = runMine(base, { link: "https://e.com/s#sort=" + encodeURIComponent("新加坡>香港") }).decoded;
+    const sorted = runMine(base, { link: "https://e.com/s#sort=新加坡>香港" }).decoded;
     assert.ok(sorted.indexOf("新加坡") < sorted.indexOf("香港"));
     const script = Buffer.from("function filter(nodes){return nodes.names.map(n=>n.includes('香港'))}").toString("base64");
     assert.strictEqual(runMine(base, { link: "https://e.com/s#sfilter=" + script }).decoded.split("\n").length, 1);
@@ -187,7 +187,7 @@ test("map local and jsonjq", () => {
     const jq = runMine("^https://a\\.com/3 response-body-json-del data.ad, data.banner", { type: "rewrite" });
     assert.match(jq.result.content, /jsonjq-response-body 'del\(\.data\.ad, \.data\.banner\)'/);
     const gated = runMine("^https://a\\.com/3 response-body-json-del data.ad", { type: "rewrite", version: "1.5.0 build844" });
-    assert.ok(!gated.result.content.includes("jsonjq"));
+    assert.ok(gated.result.error);
 });
 test("v2rayn domain-set relay hide profile", () => {
     const v2 = JSON.stringify([{ enabled: true, outboundTag: "proxy", domain: ["domain:example.com", "full:www.example.org"], ip: ["1.2.3.0/24"] }, { enabled: true, outboundTag: "block", domain: ["domain:ads.example.net"] }]);
@@ -219,7 +219,8 @@ test("panel structure and missing params and bugfixes", () => {
     assert.match(sandbox.$parser.uiToHash({ hide: "0", cnt: false }), /hide=0/);
     const dup = ss + "\n" + ss;
     assert.strictEqual(runMine(dup, { link: "https://e.com/s#del=1" }).decoded.trim().split("\n").length, 1);
-    assert.match(runMine(ss, { link: "https://e.com/s#suffix=1&tls13=1&cap=1" }).decoded, /tls13=true/);
+    assert.match(runMine(vmess, { link: "https://e.com/s#suffix=1&tls13=1" }).decoded, /tls13=true/);
+    assert.ok(!runMine(ss, { link: "https://e.com/s#tls13=1" }).decoded.includes("tls13"));
     assert.match(runMine(ss, { link: "https://e.com/s#emoji=1" }).decoded, /🇭🇰/);
     const oman = "ss://" + Buffer.from("aes-256-gcm:p").toString("base64") + "@om.example.com:8388#阿曼 01";
     assert.match(runMine(oman, { link: "https://e.com/s#emoji=1" }).decoded, /🇴🇲/);
@@ -228,7 +229,123 @@ test("panel structure and missing params and bugfixes", () => {
     const fin = runMine("FINAL,Proxy", { type: "filter" });
     assert.ok(!fin.result.content.includes("Shawn"));
     const and = runMine("AND,((DOMAIN,a.com),(DOMAIN,b.com)),Proxy", { type: "filter" });
-    assert.ok(!and.result.content.includes("DOMAIN,a.com"));
+    assert.ok(and.result.error && !String(and.result.content || "").includes("DOMAIN,a.com"));
     const plain = runMine(ss, { link: "https://e.com/s#b64=0" });
-    assert.match(plain.result.content, /^shadowsocks=/);
+    assert.match(Buffer.from(plain.result.content, "base64").toString(), /^shadowsocks=/);
+});
+
+test("param decoding semantics: literal separators, encoded chars are content", () => {
+    const sub = [ss, trojan].join("\n");
+    // %2B inside in= is a literal plus, not an OR separator.
+    assert.strictEqual(runMine(sub, { link: "https://e.com/s#in=香港%2B新加坡" }).result.content, "");
+    assert.strictEqual(runMine(sub, { link: "https://e.com/s#in=香港+新加坡" }).decoded.split("\n").length, 2);
+    // rename requires a literal @; %40 does not split.
+    assert.match(runMine(ss, { link: "https://e.com/s#rename=香港%40HK" }).decoded, /tag=香港 01/);
+    assert.match(runMine(ss, { link: "https://e.com/s#rename=香港@HK" }).decoded, /tag=HK 01/);
+    // replace with encoded @ separator is a parameter error; %40 inside regex is literal.
+    assert.ok(runMine(ss, { link: "https://e.com/s#replace=香港%40HK" }).result.error);
+    assert.match(runMine(ss, { link: "https://e.com/s#replace=香港@H%2BK" }).decoded, /tag=H\+K 01/);
+    // sort separators must be literal > / <.
+    const enc = runMine(sub, { link: "https://e.com/s#sort=新加坡%3E香港" }).decoded;
+    assert.ok(enc.indexOf("新加坡") < enc.indexOf("香港"));
+    const lit = runMine(sub, { link: "https://e.com/s#sort=新加坡>香港" }).decoded;
+    assert.ok(lit.indexOf("新加坡") < lit.indexOf("香港"));
+    // pset literal @.
+    assert.match(runMine("DOMAIN-SUFFIX,example.com,DIRECT", { type: "filter", link: "https://e.com/s#pset=example@MyPolicy" }).result.content, /MyPolicy/);
+    assert.ok(runMine("DOMAIN-SUFFIX,example.com,DIRECT", { type: "filter", link: "https://e.com/s#pset=example%40MyPolicy" }).result.error);
+    // invalid ALPN / user-agent are parameter errors, not silent ignores.
+    assert.ok(runMine(trojan, { link: "https://e.com/s#alpn=h2,http/1.1" }).result.error);
+    assert.match(runMine(trojan, { link: "https://e.com/s#alpn=h2" }).decoded, /tls-alpn=026832/);
+});
+test("sort grouping direction and unmatched placement", () => {
+    const jp = "ss://" + Buffer.from("aes-256-gcm:p").toString("base64") + "@jp.example.com:8388#日本 02";
+    const sub = [ss, jp, trojan].join("\n");
+    const gt = runMine(sub, { link: "https://e.com/s#sort=新加坡>香港" }).decoded;
+    assert.ok(gt.indexOf("新加坡") < gt.indexOf("香港") && gt.indexOf("香港") < gt.indexOf("日本"));
+    const lt = runMine(sub, { link: "https://e.com/s#sort=新加坡<香港" }).decoded;
+    assert.ok(lt.indexOf("日本") < lt.indexOf("香港") && lt.indexOf("香港") < lt.indexOf("新加坡"));
+    const desc = runMine(sub, { link: "https://e.com/s#sort=-1" }).decoded;
+    assert.ok(desc.indexOf("香港") < desc.indexOf("新加坡"));
+});
+test("node order, glyph quirks, cap, suffix, duplicates", () => {
+    assert.match(runMine(ss, { link: "https://e.com/s#cap=0" }).decoded, /tag=香港 01/);
+    const lower = "ss://" + Buffer.from("aes-256-gcm:p").toString("base64") + "@hk.example.com:8388#hong kong 01";
+    assert.match(runMine(lower, { link: "https://e.com/s#cap=0" }).decoded, /tag=Hong Kong 01/);
+    assert.match(runMine(lower, { link: "https://e.com/s#ptn=4&npt=3" }).decoded, /tag=.*01|tag=.*⓵/);
+    assert.match(runMine(ss, { link: "https://e.com/s#suffix=1" }).decoded, /tag=香港 01 「𝐬𝐬」/);
+    assert.match(runMine(ss, { link: "https://e.com/s#suffix=-1" }).decoded, /tag= 「𝐬𝐬」 香港 01/);
+    const dup = runMine([ss, ss, ss].join("\n")).decoded;
+    assert.match(dup, /tag=香港 01 ¹ /);
+    assert.match(dup, /tag=香港 01 ² /);
+    const order = runMine(ss, { link: "https://e.com/s#rrname=香港@HK&delreg=01&rename=HK@HONGKONG" }).decoded;
+    assert.match(order, /tag=HONGKONG/);
+});
+test("wrong-field detection guides to the correct category", () => {
+    const rulesAsServer = runMine("DOMAIN-SUFFIX,example.com,DIRECT", { type: "server" });
+    assert.strictEqual(rulesAsServer.result.content, "");
+    assert.ok(rulesAsServer.notes[0].o["open-url"].includes("filter_remote"));
+    const nodesAsFilter = runMine(ss, { type: "filter" });
+    assert.strictEqual(nodesAsFilter.result.content, "");
+    assert.ok(nodesAsFilter.notes[0].o["open-url"].includes("server_remote"));
+    const rewriteAsFilter = runMine("^https://example\\.com/ad url reject", { type: "filter" });
+    assert.ok(rewriteAsFilter.notes[0].o["open-url"].includes("rewrite_remote"));
+    const rulesAsRewrite = runMine("DOMAIN-SUFFIX,example.com,DIRECT", { type: "rewrite" });
+    assert.ok(rulesAsRewrite.notes[0].o["open-url"].includes("filter_remote"));
+    const moduleAsFilter = runMine("[Rule]\nDOMAIN-SUFFIX,ads.example.com,REJECT\n[URL Rewrite]\n^https://example\\.com/ad - reject", { type: "filter" });
+    assert.match(moduleAsFilter.result.content, /host-SUFFIX, ads\.example\.com, REJECT/);
+});
+test("base64 multiline subscription and v2rayn vmess json", () => {
+    const wrapped = Buffer.from([ss, trojan].join("\n")).toString("base64").replace(/(.{16})/g, "$1\n");
+    assert.strictEqual(runMine(wrapped).decoded.split("\n").length, 2);
+    const v2 = JSON.stringify({ v: "2", ps: "JP", add: "jp.example.com", port: "443", id: "11111111-2222-3333-4444-555555555555", aid: "0", scy: "auto", net: "ws", host: "cdn.example.com", path: "/ws", tls: "tls", sni: "cdn.example.com" });
+    assert.match(runMine(v2).decoded, /^vmess=jp\.example\.com:443/);
+    assert.match(runMine(JSON.stringify([JSON.parse(v2)])).decoded, /^vmess=/);
+});
+test("qx native validation, ipv6, default tag, plain ss userinfo", () => {
+    assert.ok(runMine("shadowsocks=hk.example.com:8388, method=aes-256-gcm, password=p").result.retry);
+    assert.match(runMine("shadowsocks=hk.example.com:8388, method=aes-256-gcm, password=p, tag=").decoded, /tag=.*hk\.example\.com/);
+    const v6 = "ss://" + Buffer.from("aes-256-gcm:p").toString("base64") + "@[2001:db8::1]:8388#HK";
+    assert.match(runMine(v6).decoded, /shadowsocks=\[2001:db8::1\]:8388/);
+    const noTag = "ss://" + Buffer.from("aes-256-gcm:p").toString("base64") + "@hk.example.com:8388";
+    assert.match(runMine(noTag).decoded, /tag=hk\.example\.com:8388/);
+    assert.ok(runMine("ss://aes-256-gcm:p@hk.example.com:8388#HK").result.error);
+});
+test("build gates", () => {
+    const vlessUri = "vless://11111111-2222-3333-4444-555555555555@us.example.com:443?security=tls&type=tcp&sni=us.example.com#US";
+    assert.ok(runMine(vlessUri, { version: "1.5.0 build820" }).result.error);
+    assert.match(runMine(vlessUri, { version: "1.5.0 build821" }).decoded, /^vless=/);
+    const anytls = "anytls://secret@at.example.com:443?sni=at.example.com#AT";
+    assert.ok(runMine(anytls, { version: "1.5.0 build913" }).result.error);
+    assert.match(runMine(anytls, { version: "1.5.0 build914" }).decoded, /^anytls=/);
+    const hy2 = "hysteria2://secret@hy.example.com:443?sni=hy.example.com#HY";
+    assert.ok(runMine(hy2, { version: "1.5.0 build964" }).result.error);
+    assert.match(runMine(hy2, { version: "1.5.0 build965" }).decoded, /^hysteria2=/);
+    const mieru = "mierus://u:p@mi.example.com?profile=default&port=8964&protocol=TCP#MI";
+    assert.ok(runMine(mieru, { version: "1.5.0 build967" }).result.error);
+    assert.match(runMine(mieru, { version: "1.5.0 build968" }).decoded, /^mieru=/);
+    const gecko = "hysteria2://secret@hy.example.com:443?sni=hy.example.com&obfs=gecko&obfs-password=geckopass#HY";
+    assert.ok(runMine(gecko, { version: "1.5.0 build968" }).result.error);
+    assert.match(runMine(gecko, { version: "1.5.0 build969" }).decoded, /gecko-password=/);
+    const reality = "vless://11111111-2222-3333-4444-555555555555@us.example.com:443?security=reality&type=tcp&pbk=ABC123&sid=ab&sni=www.microsoft.com#US";
+    assert.ok(!runMine(reality, { version: "1.5.0 build890" }).decoded.includes("reality-base64-pubkey"));
+    assert.match(runMine(reality, { version: "1.5.0 build891" }).decoded, /reality-base64-pubkey=ABC123/);
+    const note950 = runMine("{# note #}DOMAIN-SUFFIX,a.com,DIRECT", { type: "filter", version: "1.5.0 build950" });
+    assert.match(note950.result.content, /\{# note #\}host-SUFFIX/);
+    const note949 = runMine("{# note #}DOMAIN-SUFFIX,a.com,DIRECT", { type: "filter", version: "1.5.0 build949" });
+    assert.ok(!note949.result.content.includes("{#"));
+});
+test("rule conversion edge cases", () => {
+    assert.match(runMine("FINAL,Proxy", { type: "filter" }).result.content, /^FINAL, Proxy$/);
+    assert.ok(runMine("FINAL,Proxy,no-resolve", { type: "filter" }).result.error);
+    assert.ok(runMine("MATCH,Proxy", { type: "filter" }).result.error);
+    assert.ok(runMine("NOT,((DOMAIN,a.com)),Proxy", { type: "filter" }).result.error);
+    assert.match(runMine("IP-CIDR6,2001:db8::/32,Proxy", { type: "filter" }).result.content, /ip6-cidr, 2001:db8::\/32, Proxy/);
+    assert.ok(runMine("URL-REGEX,^https://x\\.com,REJECT", { type: "filter" }).result.error);
+});
+test("single-item recognition", () => {
+    const httpNode = runMine("http://user:pass@h.example.com:8080#H");
+    assert.strictEqual(httpNode.result.content, "http://user:pass@h.example.com:8080#H");
+    const subLink = runMine("https://example.com/subscribe?token=abc");
+    assert.strictEqual(subLink.result.content, "");
+    assert.ok(subLink.notes[0].o["open-url"].includes("add-resource"));
 });

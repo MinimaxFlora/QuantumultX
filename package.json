@@ -1,7 +1,6 @@
 {
   "devDependencies": {
-    "vitepress": "^1.6.4",
-    "vitepress-theme-teek": "^1.6.3"
+    "vitepress": "^1.6.4"
   },
   "name": "quantumultx-resource-parser",
   "private": true,

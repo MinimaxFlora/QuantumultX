@@ -138,7 +138,7 @@ function buildNum() {
     if (typeof $environment === "undefined" || !$environment) return 0;
     return Number(String($environment.version || "").split("build")[1]) || 0;
 }
-function gate(min) { var b = buildNum(); return !b || b >= min; }
+function gate(min) { return buildNum() >= min; }
 function b64decode(s) {
     s = String(s).replace(/-/g, "+").replace(/_/g, "/").replace(/\s/g, "");
     while (s.length % 4) s += "=";
@@ -155,22 +155,98 @@ function b64encode(s) {
 }
 function safeDecode(s) { try { return decodeURIComponent(s); } catch (e) { return s; } }
 
+/* 参数保留原始值，分隔符（+ @ < > ☠️）须字面出现；解码按参数语法选择性进行：
+   in/out 等先按 + 切分再逐项解码，regex 整体解码，replace/pset 按字面 @/+ 切分后解码两侧，
+   rename/rrname 按 + 切分、@ 为字面分隔符且两侧解码，sort 不解码。 */
+function parseAssignments(input, key) {
+    if (!input || !String(input).trim()) return [];
+    var pairs = [], start = 0, separator = -1;
+    for (var i = 0; i <= input.length; i++) {
+        if (input[i] === "\\" && i + 1 < input.length) i++;
+        else if (input[i] === "@" && separator < 0) separator = i;
+        else if (i === input.length || (input[i] === "+" && separator >= 0)) {
+            if (separator <= start) throw new Error("assignment");
+            var source = decodeURIComponent(input.slice(start, separator));
+            var value = decodeURIComponent(input.slice(separator + 1, i)).replace(/\\([+@])/g, "$1");
+            if (key === "pset") {
+                value = value.trim();
+                if (!value || /[,\x00-\x1f\x7f]/.test(value)) throw new Error("assignment");
+            } else {
+                source = source.replace(/，/g, ",");
+                value = value.replace(/，/g, ",");
+            }
+            pairs.push({ pattern: new RegExp(source, key === "pset" ? "" : "gmi"), value: value });
+            start = i + 1;
+            separator = -1;
+        }
+    }
+    return pairs;
+}
 function parseParams(link, content) {
+    link = String(link || "");
+    var remote = /^https?:\/\//i.test(link);
+    var useLink = remote || (buildNum() >= 951 && link.indexOf("#") >= 0);
     var raw = "";
-    var hashIdx = String(link || "").indexOf("#");
-    if (hashIdx >= 0) raw = String(link).slice(hashIdx + 1);
-    if (!raw && content) {
-        var first = String(content).split(/\r?\n/)[0];
-        if (/^#[A-Za-z][\w-]*=/.test(first)) raw = first.slice(1);
+    if (useLink) {
+        var hashIdx = link.indexOf("#");
+        if (hashIdx >= 0) raw = link.slice(hashIdx + 1);
+    } else if (content) {
+        var first = String(content).split(/\r?\n/)[0].trim();
+        if (/^#[ \t]*[a-z][\w-]*=/i.test(first)) raw = first.slice(first.indexOf("#") + 1);
     }
     var params = {};
     raw.split("&").forEach(function (pair) {
-        if (!pair) return;
         var i = pair.indexOf("=");
-        var k = i < 0 ? pair : pair.slice(0, i);
-        if (!(k in params)) params[k] = i < 0 ? "" : safeDecode(pair.slice(i + 1));
+        if (i < 1) return;
+        var k = pair.slice(0, i).trim();
+        if (!(k in params)) params[k] = pair.slice(i + 1);
+    });
+    if (!useLink) { delete params.sfilter; delete params.srename; }
+    var decodeKeys = ["policy", "relay", "checkurl", "alpn", "user-agent", "cert", "tls-verification", "csha", "psha"];
+    decodeKeys.forEach(function (k) {
+        if (params[k] === undefined) return;
+        try { params[k] = decodeURIComponent(params[k]); }
+        catch (e) { params.__error = params.__error || "资源参数编码无效，请检查百分号转义。"; params[k] = ""; }
+    });
+    if (params.policy !== undefined) {
+        params.policy = params.policy.trim();
+        if (/[,\x00-\x1f\x7f]/.test(params.policy)) params.__error = params.__error || "policy 参数无效，请检查策略名称。";
+    }
+    ["regex", "regout", "delreg"].forEach(function (k) {
+        if (params[k] === undefined) return;
+        try { params[k] = decodeURIComponent(params[k]).replace(/，/g, ","); }
+        catch (e) { params.__error = params.__error || "资源参数编码无效，请检查百分号转义。"; params[k] = ""; }
+    });
+    params.__terms = {};
+    ["in", "out", "inhn", "outhn"].forEach(function (k) {
+        if (params[k] === undefined) return;
+        var terms = params[k].split("+").filter(Boolean).map(function (t) {
+            try { return decodeURIComponent(t); }
+            catch (e) { params.__error = params.__error || "资源参数编码无效，请检查百分号转义。"; return ""; }
+        });
+        params.__terms[k] = terms;
+        params[k] = terms.join("+");
+    });
+    ["replace", "pset"].forEach(function (k) {
+        if (!params[k]) return;
+        try { params["__" + k] = parseAssignments(params[k], k); }
+        catch (e) { params.__error = params.__error || (k + " 参数无效，请检查正则、@ 分隔符和目标值。"); }
     });
     return params;
+}
+function alpnValue(value) {
+    value = String(value || "").trim();
+    if (!value) return "";
+    if (value === "h2") return "026832";
+    if (value === "http/1.1") return "08687474702f312e31";
+    if (!/^(?:(?:[0-9a-f]{2})+|[0-9a-f]{2}(?::[0-9a-f]{2})+)$/i.test(value)) return null;
+    var hex = value.replace(/:/g, "").toLowerCase();
+    for (var i = 0; i < hex.length;) {
+        var bytes = parseInt(hex.slice(i, i + 2), 16);
+        i += 2 * (1 + bytes);
+        if (!bytes || i > hex.length) return null;
+    }
+    return hex;
 }
 
 var REGIONS = [
@@ -276,7 +352,7 @@ var REGIONS = [
     [/马尔代夫|Maldives/i, "🇲🇻"],
     [/斐济|Fiji/i, "🇫🇯"],
     [/巴布亚|Papua/i, "🇵🇬"],
-    [/剩余流量|剩余|流量|套餐|到期|过期|重置/i, "🌈"],
+    [/剩余流量|剩余|流量|套餐|到期|过期|重置|应急|Bandwidth|Traffic/i, "🏳️‍🌈"],
     [/亚洲|Asia/i, "🌏"],
     [/欧洲|Europe/i, "🌍"],
     [/美洲|America洲/i, "🌎"],
@@ -298,7 +374,18 @@ var REGIONS = [
     [/曼谷/i, "🇹🇭"],
     [/胡志明|河内/i, "🇻🇳"],
     [/马尼拉/i, "🇵🇭"],
-    [/伊斯坦布尔/i, "🇹🇷"]
+    [/伊斯坦布尔/i, "🇹🇷"],
+    [/安道尔|Andorra/i, "🇦🇩"], [/阿富汗|Afghanistan/i, "🇦🇫"], [/法罗群岛/i, "🇫🇴"],
+    [/百慕大|Bermuda/i, "🇧🇲"], [/奥兰群岛/i, "🇦🇽"], [/巴巴多斯|Barbados/i, "🇧🇧"],
+    [/赤道几内亚/i, "🇬🇶"], [/东帝汶/i, "🇹🇱"], [/津巴布韦|Zimbabwe/i, "🇿🇼"],
+    [/叙利亚|Syria/i, "🇸🇾"], [/佛得角/i, "🇨🇻"], [/苏里南|Suriname/i, "🇸🇷"],
+    [/摩纳哥|Monaco/i, "🇲🇨"], [/多哥|Togo/i, "🇹🇬"], [/巴勒斯坦|Palestine/i, "🇵🇸"],
+    [/法属圭亚那/i, "🇬🇫"], [/特立尼达/i, "🇹🇹"], [/列支敦士登/i, "🇱🇮"],
+    [/圣马力诺/i, "🇸🇲"], [/梵蒂冈/i, "🇻🇦"], [/伯利兹|Belize/i, "🇧🇿"],
+    [/巴哈马|Bahamas/i, "🇧🇸"], [/海地|Haiti/i, "🇭🇹"], [/多米尼加/i, "🇩🇴"],
+    [/尼加拉瓜|Nicaragua/i, "🇳🇮"], [/洪都拉斯|Honduras/i, "🇭🇳"], [/萨尔瓦多/i, "🇸🇻"],
+    [/圭亚那|Guyana/i, "🇬🇾"], [/也门|Yemen/i, "🇾🇪"], [/不丹|Bhutan/i, "🇧🇹"],
+    [/文莱|Brunei/i, "🇧🇳"], [/老挝|Laos/i, "🇱🇦"], [/朝鲜|North Korea/i, "🇰🇵"]
 ];
 function regionFlag(name, mode) {
     for (var i = 0; i < REGIONS.length; i++) {
@@ -314,35 +401,46 @@ function stripFlags(name) {
     return name.replace(/[\u{1F1E6}-\u{1F1FF}]{2}|🏴‍☠️/gu, "").replace(/^\s+/, "");
 }
 
-function keywordMatch(name, expr) {
-    return expr.split("+").some(function (orPart) {
+function keywordMatch(name, expr, terms) {
+    var list = terms || String(expr).split("+");
+    return list.some(function (orPart) {
         return orPart.split(/(?<!\\)\./).every(function (kw) {
             return name.toLowerCase().indexOf(kw.replace(/\\\./g, ".").toLowerCase()) >= 0;
         });
     });
 }
-function applyAssignments(text, expr, isRegex) {
-    expr.split("+").forEach(function (item) {
+function paramTerms(params, key) {
+    return params.__terms && params.__terms[key] ? params.__terms[key] : undefined;
+}
+/* replace/pset：expr 为原始参数值，按字面 @/+ 切分后解码两侧（%40/%2B 为字面字符）。 */
+function applyAssignments(text, expr, isRegex, parsed) {
+    if (isRegex) {
+        var pairs = parsed;
+        if (!pairs) { try { pairs = parseAssignments(expr, "replace"); } catch (e) { return text; } }
+        pairs.forEach(function (p) { text = text.replace(p.pattern, p.value); });
+        return text;
+    }
+    return applyRename(text, expr);
+}
+function applyRename(text, expr) {
+    String(expr).split("+").forEach(function (item) {
         var i = item.indexOf("@");
-        if (i < 0) return;
-        var from = item.slice(0, i), to = item.slice(i + 1);
-        if (isRegex) {
-            try { text = text.replace(new RegExp(from, "gmi"), to); } catch (e) { /* invalid regex ignored */ }
-        } else if (from === "" && to === "") {
-            text = text.replace(/@/g, "");
-        } else if (to === "☠️" || /☠️$/.test(item)) {
-            from.replace(/☠️$/, "").split(/(?<!\\)\./).forEach(function (kw) {
+        var fromRaw = i < 0 ? item : item.slice(0, i);
+        var toRaw = i < 0 ? undefined : item.slice(i + 1);
+        var from = fromRaw ? safeDecode(fromRaw) : fromRaw;
+        var to = toRaw ? safeDecode(toRaw) : toRaw;
+        if (from && to) {
+            text = text.split(from).join(to);
+        } else if (from && to === "") {
+            text = from + text.trim();
+        } else if (to && from === "") {
+            text = text.trim() + to;
+        } else if (from && from.indexOf("☠️") >= 0) {
+            from.slice(0, from.length - 2).split(/(?<!\\)\./).forEach(function (kw) {
                 text = text.split(kw.replace(/\\\./g, ".")).join("");
             });
-            text = text.replace(/\s{2,}/g, " ").trim();
-        } else if (to === "" && from) {
-            text = from + text;
-        } else if (from === "") {
-            text = text + to;
-        } else if (to === "") {
-            text = text.split(from).join("");
-        } else {
-            text = text.split(from).join(to);
+        } else if (from === "" && to === "") {
+            text = text.replace(/@/g, "");
         }
     });
     return text;
@@ -382,28 +480,34 @@ function splitAuthority(rest) {
     return { userinfo: userinfo, host: host, port: port };
 }
 function nodeLine(type, host, port, fields, tag) {
+    if (String(host).indexOf(":") >= 0 && String(host)[0] !== "[") host = "[" + host + "]";
     var parts = [type + "=" + host + ":" + port];
     Object.keys(fields).forEach(function (k) {
         if (fields[k] !== undefined && fields[k] !== null && fields[k] !== "") parts.push(k + "=" + fields[k]);
     });
-    parts.push("tag=" + (tag || type + " | " + host));
+    parts.push("tag=" + (tag || host + ":" + port));
     return parts.join(", ");
+}
+function certValue(params, sourceVerification) {
+    var raw = params.cert !== undefined ? params.cert : params["tls-verification"];
+    if (raw !== undefined && raw !== null && String(raw).trim() !== "") {
+        var v = String(raw).trim(), low = v.toLowerCase();
+        if (low === "1" || low === "true") return "true";
+        if (low === "-1" || low === "0" || low === "false") return "false";
+        if (gate(938) && /^(?=.{1,253}$)(?!-)(?:[A-Za-z0-9-]{1,63}\.)+[A-Za-z0-9-]{2,63}$/.test(v)) return v;
+    }
+    return sourceVerification || "true";
 }
 function tlsFields(q, params, defaults) {
     var f = {};
-    var insecure = q.allowInsecure === "1" || q.insecure === "1" || q["skip-cert-verify"] === "true";
-    var sni = q.sni || q.peer || q.host || "";
-    if (defaults && defaults.sni) sni = defaults.sni;
-    if (sni) f["tls-host"] = sni;
-    if (params.cert === "1") f["tls-verification"] = "true";
-    else if (params.cert === "-1") f["tls-verification"] = "false";
-    else if (params.cert) f["tls-verification"] = gate(938) ? params.cert : "true";
-    else f["tls-verification"] = insecure ? "false" : "true";
-    if (params.csha && gate(646)) f["tls-cert-sha256"] = params.csha;
-    if (params.psha && gate(646)) f["tls-pubkey-sha256"] = params.psha;
-    if (params.alpn && gate(712)) f.alpn = params.alpn;
-    if (gate(771) && params.tsession === "0" || params.tsession === "2") f["tls-no-session-ticket"] = "true";
-    if (gate(771) && params.tsession === "1" || params.tsession === "2") f["tls-no-session-reuse"] = "true";
+    var insecure = q.allowInsecure === "1" || q.allowInsecure === true || q.insecure === "1" || q.insecure === true || q["skip-cert-verify"] === "true" || q["skip-cert-verify"] === true;
+    var source = q.vcn || (insecure ? "false" : "true");
+    if (defaults && defaults.verification) source = defaults.verification;
+    if (!defaults || defaults.hostField !== false) {
+        var sni = (defaults && defaults.sni) || q.sni || q.peer || "";
+        if (sni) f["tls-host"] = sni;
+    }
+    f["tls-verification"] = certValue(params, source);
     return f;
 }
 function commonFields(params, udpDefault) {
@@ -423,8 +527,7 @@ function convertSS(uri, params) {
     var p = splitURI(uri); if (!p) return null;
     var a = splitAuthority(p.rest), method, password;
     if (a.userinfo.indexOf(":") >= 0) {
-        var ui = safeDecode(a.userinfo), ci = ui.indexOf(":");
-        method = ui.slice(0, ci); password = ui.slice(ci + 1);
+        return null;
     } else {
         var decoded = b64decode(safeDecode(a.userinfo)), di = decoded.indexOf(":");
         method = decoded.slice(0, di); password = decoded.slice(di + 1);
@@ -445,7 +548,6 @@ function convertSS(uri, params) {
         if (f.obfs === "wss") merge(f, tlsFields({ sni: vq.host || "" }, params));
     }
     merge(f, commonFields(params));
-    if (params.uot === "1" && gate(665)) f["udp-over-tcp"] = "true";
     return nodeLine("shadowsocks", a.host, a.port, f, p.tag);
 }
 function convertSSR(uri, params) {
@@ -453,44 +555,56 @@ function convertSSR(uri, params) {
     var m = body.match(/^(.+):(\d+):([^:]*):([^:]*):([^:]*):([^/?]+)(?:\/\?(.*))?$/);
     if (!m) return null;
     var q = parseQuery(m[7] || "");
-    var f = {
-        method: m[4], password: b64decode(m[6]),
-        "ssr-protocol": m[3], obfs: m[5]
-    };
+    var f = { method: m[4], password: b64decode(m[6]) };
+    if (m[3] && m[3] !== "origin") f["ssr-protocol"] = m[3];
+    if (m[5] && m[5] !== "plain") f.obfs = m[5];
     if (q.protoparam) f["ssr-protocol-param"] = b64decode(q.protoparam);
-    if (q.obfsparam) f["obfs-host"] = b64decode(q.obfsparam);
+    if (q.obfsparam && m[5] && m[5] !== "plain") f["obfs-host"] = b64decode(q.obfsparam);
     merge(f, commonFields(params));
-    if (params.uot === "1" && gate(665)) f["udp-over-tcp"] = "true";
     return nodeLine("shadowsocks", m[1], m[2], f, q.remarks ? b64decode(q.remarks) : "");
+}
+function vmessRecordToQX(cfg, params) {
+    if (!cfg || !cfg.add || !cfg.port || !cfg.id) return null;
+    var cipher = String(cfg.scy || "auto").toLowerCase();
+    if (cipher === "auto" || cipher === "") cipher = "aes-128-gcm";
+    if (["none", "aes-128-gcm", "chacha20-poly1305", "chacha20-ietf-poly1305"].indexOf(cipher) < 0) return null;
+    var f = { method: cipher, password: cfg.id };
+    var net = String(cfg.net || "tcp").toLowerCase();
+    if (net === "raw") net = "tcp";
+    var tls = cfg.tls === "tls";
+    if (cfg.tls && cfg.tls !== "none" && !tls) return null;
+    var path = cfg.path ? (String(cfg.path)[0] === "/" ? cfg.path : "/" + cfg.path) : "/";
+    if (net === "ws") {
+        if (tls && cfg.sni && cfg.host && String(cfg.sni).toLowerCase() !== String(cfg.host).toLowerCase()) return null;
+        f.obfs = tls ? "wss" : "ws";
+        if (tls) { merge(f, tlsFields({ allowInsecure: cfg.allowInsecure, insecure: cfg.insecure, vcn: cfg.vcn }, params, { hostField: false })); f.tls13 = "false"; }
+        var wsHost = cfg.host || cfg.sni;
+        if (wsHost) f["obfs-host"] = wsHost;
+        f["obfs-uri"] = path;
+    } else if (net === "tcp" || net === "none") {
+        if (tls && cfg.type === "http") return null;
+        if (tls) {
+            f.obfs = "over-tls";
+            merge(f, tlsFields({ allowInsecure: cfg.allowInsecure, insecure: cfg.insecure, vcn: cfg.vcn }, params, { hostField: false }));
+            f.tls13 = "false";
+            var hh = cfg.sni || cfg.host;
+            if (hh) f["obfs-host"] = hh;
+        } else if (cfg.type === "http") {
+            f.obfs = "http";
+            if (cfg.host) f["obfs-host"] = cfg.host;
+            f["obfs-uri"] = path;
+        } else if (cfg.type && cfg.type !== "none" && cfg.type !== "vmess") return null;
+    } else return null;
+    merge(f, commonFields(params));
+    var aead = params.aead === "-1" ? false : !(cfg.aid && Number(cfg.aid) > 0);
+    f.aead = aead ? "true" : "false";
+    return nodeLine("vmess", cfg.add, cfg.port, f, cfg.ps || "");
 }
 function convertVMess(uri, params) {
     var body = uri.slice(8).split("#")[0];
     var cfg;
     try { cfg = JSON.parse(b64decode(body)); } catch (e) { return null; }
-    if (!cfg.add || !cfg.port || !cfg.id) return null;
-    var cipher = (cfg.scy || "auto").toLowerCase();
-    if (cipher === "auto") cipher = "aes-128-gcm";
-    var f = { method: cipher, password: cfg.id };
-    var net = (cfg.net || "tcp").toLowerCase();
-    var tls = cfg.tls === "tls";
-    if (net === "ws") {
-        f.obfs = tls ? "wss" : "ws";
-        if (cfg.host) f["obfs-host"] = cfg.host;
-        if (cfg.path) f["obfs-uri"] = cfg.path;
-    } else if (net === "http") {
-        f.obfs = "http";
-        if (cfg.host) f["obfs-host"] = cfg.host;
-        if (cfg.path) f["obfs-uri"] = cfg.path;
-    } else if (net !== "tcp") {
-        return null;
-    } else if (tls) {
-        f["over-tls"] = "true";
-    }
-    if (tls || f.obfs === "wss") merge(f, tlsFields({ sni: cfg.sni || cfg.host || "", allowInsecure: cfg.allowInsecure ? "1" : "" }, params));
-    var aead = params.aead === "-1" ? false : !(cfg.aid && Number(cfg.aid) > 0);
-    f.aead = aead ? "true" : "false";
-    merge(f, commonFields(params));
-    return nodeLine("vmess", cfg.add, cfg.port, f, cfg.ps || "");
+    return vmessRecordToQX(cfg, params);
 }
 function convertVLESS(uri, params) {
     var p = splitURI(uri); if (!p) return null;
@@ -500,21 +614,37 @@ function convertVLESS(uri, params) {
     var type = (q.type || "tcp").toLowerCase(), security = (q.security || "").toLowerCase();
     if (type === "ws") {
         f.obfs = security === "tls" || security === "reality" ? "wss" : "ws";
-        if (q.host) f["obfs-host"] = q.host;
+        if (f.obfs === "wss" && security === "tls") {
+            var sni = q.sni || q.peer || "", host = q.host || "";
+            var verification = (q.allowInsecure === "1" || q.insecure === "1") ? "false" : "true";
+            if (sni && host && sni.toLowerCase() !== host.toLowerCase() && gate(938) && verification === "true" && !params.cert)
+                verification = sni;
+            f["tls-verification"] = certValue(params, verification);
+            if (host || sni) f["obfs-host"] = host || sni;
+        } else {
+            if (q.host) f["obfs-host"] = q.host;
+            if (security === "reality") { /* reality fields below */ }
+        }
         if (q.path) f["obfs-uri"] = q.path;
     } else if (type === "http") {
         f.obfs = "http";
         if (q.host) f["obfs-host"] = q.host;
         if (q.path) f["obfs-uri"] = q.path;
     } else if (type !== "tcp") return null;
-    else if (security === "tls" || security === "reality") f["over-tls"] = "true";
-    if (security === "reality") {
+    else if (security === "tls" || security === "reality") {
+        f.obfs = "over-tls";
+        if (q.sni || q.peer) f["obfs-host"] = q.sni || q.peer;
+        if (security === "tls") f["tls-verification"] = certValue(params, (q.allowInsecure === "1" || q.insecure === "1") ? "false" : "true");
+    }
+    if (security === "reality" && buildNum() >= 891) {
         if (q.pbk) f["reality-base64-pubkey"] = q.pbk;
         if (q.sid) f["reality-hex-shortid"] = q.sid;
-        if (q.sni) f["tls-host"] = q.sni;
-    } else if (security === "tls" || f.obfs === "wss") {
-        merge(f, tlsFields(q, params));
-    }
+        if (q.flow) f["vless-flow"] = q.flow;
+        if (type === "ws" && (q.sni || q.peer) && !f["obfs-host"]) f["obfs-host"] = q.sni || q.peer;
+    } else if (security === "reality") {
+        f["tls-verification"] = certValue(params, "true");
+        if (type === "ws" && (q.sni || q.peer) && !f["obfs-host"]) f["obfs-host"] = q.sni || q.peer;
+    } else if (q.flow) f["vless-flow"] = q.flow;
     merge(f, commonFields(params));
     return nodeLine("vless", a.host, a.port, f, p.tag);
 }
@@ -523,12 +653,15 @@ function convertTrojan(uri, params) {
     var a = splitAuthority(p.rest), q = p.query;
     if (!a.host || !a.port) return null;
     var f = { password: safeDecode(a.userinfo) };
+    if ((q.type || "").toLowerCase() === "ws" && (q.security || "").toLowerCase() === "tls") f.obfs = "wss";
+    else f["over-tls"] = "true";
+    merge(f, tlsFields(q, params, { hostField: false }));
     if ((q.type || "").toLowerCase() === "ws") {
-        f.obfs = "wss";
         if (q.host) f["obfs-host"] = q.host;
         if (q.path) f["obfs-uri"] = q.path;
-    } else f["over-tls"] = "true";
-    merge(f, tlsFields(q, params));
+    } else if (q.sni || q.peer) f["tls-host"] = q.sni || q.peer;
+    if (q.pbk) f["reality-base64-pubkey"] = q.pbk;
+    if (q.sid) f["reality-hex-shortid"] = q.sid;
     merge(f, commonFields(params));
     return nodeLine("trojan", a.host, a.port, f, p.tag);
 }
@@ -538,7 +671,8 @@ function convertAnyTLS(uri, params) {
     if (!a.host || !a.port) return null;
     var f = { password: safeDecode(a.userinfo), "over-tls": "true" };
     merge(f, tlsFields(p.query, params));
-    merge(f, commonFields(params, true));
+    f["udp-relay"] = params.udp === "-1" ? "false" : "true";
+    if (params.tfo === "1") f["fast-open"] = "true";
     return nodeLine("anytls", a.host, a.port, f, p.tag);
 }
 function convertHTTP(uri, params, socks) {
@@ -558,9 +692,7 @@ function convertHTTP(uri, params, socks) {
     if (pass) f.password = pass;
     var tls = p.scheme === "https" || p.scheme === "ssocks";
     if (tls) { f["over-tls"] = "true"; merge(f, tlsFields(p.query, params)); }
-    if (params.tfo === "1") f["fast-open"] = "true";
-    if (params.tfo === "-1") f["fast-open"] = "false";
-    if (!socks) f["udp-relay"] = "false";
+    f["fast-open"] = params.tfo === "1" ? "true" : "false";
     return nodeLine(socks ? "socks5" : "http", a.host, a.port, f, p.tag);
 }
 function convertHY2(uri, params) {
@@ -569,13 +701,14 @@ function convertHY2(uri, params) {
     if (!a.host || !a.port) return null;
     var f = { password: safeDecode(a.userinfo) };
     merge(f, tlsFields(q, params));
-    if (q.obfs === "gecko" || q["gecko-password"]) f["gecko-password"] = q["gecko-password"] || q["obfs-password"] || "";
-    else if (q.obfs === "salamander") f["salamander-password"] = q["obfs-password"] || "";
+    if (q.obfs === "gecko" || q["gecko-password"]) { f["gecko-password"] = q["gecko-password"] || q["obfs-password"] || ""; if (f["gecko-password"].length < 4) return null; }
+    else if (q.obfs === "salamander") { f["salamander-password"] = q["obfs-password"] || ""; if (f["salamander-password"].length < 4) return null; }
     else if (q.obfs && q.obfs !== "none") { f.obfs = q.obfs; if (q["obfs-password"]) f["obfs-password"] = q["obfs-password"]; }
     if (q.mport || q["port-hopping"]) f["port-hopping"] = q.mport || q["port-hopping"];
     if (q["hop-interval"] || q["port-hopping-interval"]) f["port-hopping-interval"] = q["hop-interval"] || q["port-hopping-interval"];
     if (q.down || q["download-bandwidth"]) f["download-bandwidth"] = String(q.down || q["download-bandwidth"]).replace(/[^0-9.]/g, "");
-    merge(f, commonFields(params, true));
+    f["udp-relay"] = params.udp === "-1" ? "false" : "true";
+    if (params.tfo === "1") f["fast-open"] = "true";
     return nodeLine("hysteria2", a.host, a.port, f, p.tag);
 }
 function convertURI(uri, params) {
@@ -589,7 +722,7 @@ function convertURI(uri, params) {
         case "trojan": return convertTrojan(uri, params);
         case "anytls": return convertAnyTLS(uri, params);
         case "http": case "https": return convertHTTP(uri, params, false);
-        case "socks": case "socks5": case "ssocks": return convertHTTP(uri, params, true);
+        case "socks": case "ssocks": return convertHTTP(uri, params, true);
         case "hysteria2": case "hy2": return convertHY2(uri, params);
         default: return null;
     }
@@ -629,32 +762,62 @@ function clashToQX(n, params) {
     var f = {};
     if (type === "ss") {
         f = { method: n.cipher, password: n.password };
-        if (n.plugin === "obfs") { f.obfs = n["plugin-opts.mode"] || "http"; }
+        if (n.plugin === "obfs") { f.obfs = n["plugin-opts.mode"] || "http"; if (n["plugin-opts.host"]) f["obfs-host"] = n["plugin-opts.host"]; }
         merge(f, commonFields(params, n.udp === "true"));
+        f["udp-over-tcp"] = n["udp-over-tcp"] === "true" ? "true" : "false";
         return nodeLine("shadowsocks", host, port, f, tag);
     }
     if (type === "ssr") {
-        f = { method: n.cipher, password: n.password, "ssr-protocol": n.protocol, obfs: n.obfs };
+        f = { method: n.cipher, password: n.password };
+        if (n.protocol && n.protocol !== "origin") f["ssr-protocol"] = n.protocol;
+        if (n.obfs && n.obfs !== "plain") f.obfs = n.obfs;
         if (n["protocol-param"]) f["ssr-protocol-param"] = n["protocol-param"];
-        if (n["obfs-param"]) f["obfs-host"] = n["obfs-param"];
+        if (n["obfs-param"] && n.obfs && n.obfs !== "plain") f["obfs-host"] = n["obfs-param"];
         merge(f, commonFields(params, n.udp === "true"));
         return nodeLine("shadowsocks", host, port, f, tag);
     }
     if (type === "vmess" || type === "vless") {
         f = { method: type === "vless" ? "none" : (n.cipher === "auto" ? "aes-128-gcm" : n.cipher || "aes-128-gcm"), password: n.uuid };
+        var reality = n["reality-opts.public-key"] || n["reality-opts.short-id"];
+        var sni = n.servername || n.sni || "";
+        var wsHost = n["ws-opts.headers.Host"] || n["ws-opts.host"] || "";
         if (n.network === "ws") {
-            f.obfs = n.tls === "true" ? "wss" : "ws";
+            f.obfs = n.tls === "true" || reality ? "wss" : "ws";
+            if (f.obfs === "wss" && !reality) {
+                if (type === "vmess" && sni && wsHost && sni.toLowerCase() !== wsHost.toLowerCase()) return null;
+                var verification = n["skip-cert-verify"] === "true" ? "false" : "true";
+                if (type === "vless" && sni && wsHost && sni.toLowerCase() !== wsHost.toLowerCase() && gate(938) && verification === "true" && !params.cert) verification = sni;
+                f["tls-verification"] = certValue(params, verification);
+            }
+            if (wsHost || sni) f["obfs-host"] = wsHost || sni;
             if (n["ws-opts.path"]) f["obfs-uri"] = n["ws-opts.path"];
-        } else if (n.tls === "true") f["over-tls"] = "true";
-        if (n.tls === "true") merge(f, tlsFields({ sni: n.servername || n.sni || "", "skip-cert-verify": n["skip-cert-verify"] }, params));
-        if (type === "vmess") f.aead = n.alterId && Number(n.alterId) > 0 ? "false" : "true";
+        } else if (n.network && n.network !== "tcp") return null;
+        else if (n.tls === "true" || reality) {
+            f.obfs = "over-tls";
+            if (!reality) {
+                f["tls-verification"] = certValue(params, n["skip-cert-verify"] === "true" ? "false" : "true");
+            }
+            if (sni) f["obfs-host"] = sni;
+        }
+        if (reality) {
+            var pubkey = n["reality-opts.public-key"] || "", shortId = n["reality-opts.short-id"] || "";
+            if (buildNum() < 887) return null;
+            if (!/^[A-Za-z0-9_-]{43}=?$/.test(pubkey) || (shortId && !/^(?:[0-9a-fA-F]{2}){1,8}$/.test(shortId))) return null;
+            f["reality-base64-pubkey"] = pubkey;
+            if (shortId) f["reality-hex-shortid"] = shortId;
+        }
+        if (n.flow) f["vless-flow"] = n.flow;
         merge(f, commonFields(params, n.udp === "true"));
         return nodeLine(type, host, port, f, tag);
     }
     if (type === "trojan" || type === "anytls") {
         f = { password: n.password, "over-tls": "true" };
         merge(f, tlsFields({ sni: n.sni || "", "skip-cert-verify": n["skip-cert-verify"] }, params));
-        merge(f, commonFields(params, n.udp === "true"));
+        if (type === "trojan") f.tls13 = "false";
+        if (type === "anytls") {
+            f["udp-relay"] = params.udp === "-1" ? "false" : "true";
+            if (params.tfo === "1") f["fast-open"] = "true";
+        } else merge(f, commonFields(params, n.udp === "true"));
         return nodeLine(type, host, port, f, tag);
     }
     if (type === "http" || type === "socks5") {
@@ -666,8 +829,13 @@ function clashToQX(n, params) {
     if (type === "hysteria2" || type === "hy2") {
         f = { password: n.password };
         merge(f, tlsFields({ sni: n.sni || "", "skip-cert-verify": n["skip-cert-verify"] }, params));
-        if (n.obfs) { f.obfs = n.obfs; if (n["obfs-password"]) f["obfs-password"] = n["obfs-password"]; }
-        merge(f, commonFields(params, true));
+        if (n.obfs === "salamander") { f["salamander-password"] = n["obfs-password"] || ""; if (f["salamander-password"].length < 4) return null; }
+        else if (n.obfs === "gecko") { f["gecko-password"] = n["obfs-password"] || ""; if (f["gecko-password"].length < 4) return null; }
+        else if (n.obfs) { f.obfs = n.obfs; if (n["obfs-password"]) f["obfs-password"] = n["obfs-password"]; }
+        if (n.ports) f["port-hopping"] = n.ports;
+        if (n.down) f["download-bandwidth"] = String(n.down).replace(/[^0-9.]/g, "");
+        f["udp-relay"] = params.udp === "-1" ? "false" : "true";
+        if (params.tfo === "1") f["fast-open"] = "true";
         return nodeLine("hysteria2", host, port, f, tag);
     }
     return null;
@@ -680,99 +848,183 @@ function nodeTag(line) {
 function setNodeTag(line, tag) {
     return line.replace(/,\s*tag=[^,]*/, ", tag=" + tag);
 }
+function applyNodeParams(line, params) {
+    if (!line) return line;
+    if (params.host) {
+        var skull = params.host.indexOf("☠️") >= 0;
+        var hostVal = skull ? params.host.split("☠️")[0] : params.host;
+        if (/-host\s*=/.test(line)) line = line.replace(/host\s*=[^,]*/, "host=" + hostVal);
+        else if (skull && /over-tls\s*=\s*true/.test(line)) line = line.replace(/, tag=/, ", tls-host=" + hostVal + ", tag=");
+        else if (skull && /obfs\s*=/.test(line)) line = line.replace(/, tag=/, ", obfs-host=" + hostVal + ", tag=");
+    }
+    if (gate(770) && (params.obfs === "vhttp" || params.obfs === "shttp") && /obfs\s*=\s*http(?=[,\s]|$)/.test(line))
+        line = line.replace(/obfs\s*=\s*http/, "obfs=" + (params.obfs === "vhttp" ? "vmess-http" : "shadowsocks-http"));
+    var tlsTransport = /over-tls\s*=\s*true|obfs\s*=\s*(wss|over-tls)/.test(line) || /^(trojan|anytls|hysteria2)\s*=/.test(line);
+    if (params.tls13 === "1" && tlsTransport && /^(vmess|http)\s*=/.test(line)) {
+        if (/tls13=/.test(line)) line = line.replace(/tls13=[^,]*/, "tls13=true");
+        else line = line.replace(/, tag=/, ", tls13=true, tag=");
+    }
+    if (gate(646) && tlsTransport) {
+        if (params.csha && !/tls-cert-sha256=/.test(line)) line = line.replace(/, tag=/, ", tls-cert-sha256=" + params.csha + ", tag=");
+        if (params.psha && !/tls-pubkey-sha256=/.test(line)) line = line.replace(/, tag=/, ", tls-pubkey-sha256=" + params.psha + ", tag=");
+    }
+    if (gate(712) && params.alpn && tlsTransport && !/reality-base64-pubkey=/.test(line)) {
+        var hex = alpnValue(params.alpn);
+        if (hex) {
+            line = line.replace(/, tls-alpn=[^,]*/g, "");
+            line = line.replace(/, tag=/, ", tls-alpn=" + hex + ", tag=");
+        }
+    }
+    if (gate(771) && params.tsession !== undefined && params.tsession !== "") {
+        var extra = "";
+        if (params.tsession === "0" || params.tsession === "2") extra += ", tls-no-session-ticket=true";
+        if (params.tsession === "1" || params.tsession === "2") extra += ", tls-no-session-reuse=true";
+        if (extra) line = line.replace(/, tag=/, extra + ", tag=");
+    }
+    return line;
+}
+function sortCompare(a, b) {
+    var na = nodeTag(a).replace(/\$index\d?/g, "").trim(), nb = nodeTag(b).replace(/\$index\d?/g, "").trim();
+    return na === nb ? 0 : na > nb ? 1 : -1;
+}
 function processNodes(lines, params, resourceTag) {
-    var out = lines.filter(Boolean);
+    parseNodes.rawCount = lines.filter(Boolean).length;
+    var out = lines.filter(Boolean).map(function (l) { return applyNodeParams(l, params); });
+    if (params.in) out = out.filter(function (l) { return keywordMatch(nodeTag(l), params.in, paramTerms(params, "in")); });
+    if (params.out) out = out.filter(function (l) { return !keywordMatch(nodeTag(l), params.out, paramTerms(params, "out")); });
+    try {
+        if (params.regex) { var r1 = new RegExp(params.regex, "i"); out = out.filter(function (l) { return r1.test(l); }); }
+    } catch (e) { params.__error = "regex 筛选正则无效，请检查参数。"; return []; }
+    try {
+        if (params.regout) { var r2 = new RegExp(params.regout, "i"); out = out.filter(function (l) { return !r2.test(l); }); }
+    } catch (e) { params.__error = "regout 筛选正则无效，请检查参数。"; return []; }
     if (params.sfilter) {
         try { out = runUserScript(params.sfilter, out, "sfilter"); } catch (e) { notifyOnce("⚠️ 节点处理需检查", "脚本筛选失败，请检查 sfilter 参数。"); }
     }
-    if (params.in) out = out.filter(function (l) { return keywordMatch(nodeTag(l), params.in); });
-    if (params.out) out = out.filter(function (l) { return !keywordMatch(nodeTag(l), params.out); });
-    if (params.regex) { var r1 = new RegExp(params.regex, "i"); out = out.filter(function (l) { return r1.test(l); }); }
-    if (params.regout) { var r2 = new RegExp(params.regout, "i"); out = out.filter(function (l) { return !r2.test(l); }); }
-    out = out.map(function (line, idx) {
-        var tag = nodeTag(line);
-        if (params.rrname) tag = applyAssignments(tag, params.rrname, false);
-        if (params.delreg) { try { tag = tag.replace(new RegExp(params.delreg, "g"), ""); } catch (e) { /* ignore */ } }
-        line = setNodeTag(line, tag);
-        if (params.replace) line = applyAssignments(line, params.replace, true);
-        tag = nodeTag(line);
-        if (params.rename) tag = expandPlaceholders(applyAssignments(tag, params.rename, false), line, idx, params, resourceTag);
-        if (params.emoji === "1" || params.emoji === "2") tag = regionFlag(tag, params.emoji) + " " + stripFlags(tag);
+    if (params.rrname) out = out.map(function (l) { return setNodeTag(l, applyRename(nodeTag(l), params.rrname)); });
+    if (params.delreg) out = out.map(function (l) {
+        try { return setNodeTag(l, nodeTag(l).replace(new RegExp(params.delreg, "gmi"), "")); } catch (e) { return l; }
+    });
+    if (params.srename) {
+        try { out = runUserScript(params.srename, out, "srename"); } catch (e) { notifyOnce("⚠️ 节点处理需检查", "脚本重命名失败，请检查 srename 参数。"); }
+    }
+    if (params.replace) out = out.map(function (l) { return applyAssignments(l, params.replace, true, params.__replace); })
+        .filter(function (l) { return l.trim() && /,?\s*tag=/.test(l); });
+    if (params.rename) out = out.map(function (l) { return setNodeTag(l, applyRename(nodeTag(l), params.rename)); });
+    if (params.emoji === "1" || params.emoji === "2" || params.emoji === "-1") out = out.map(function (l) {
+        var tag = nodeTag(l);
         if (params.emoji === "-1") tag = stripFlags(tag);
+        else tag = regionFlag(tag, params.emoji) + " " + stripFlags(tag);
+        return setNodeTag(l, tag.replace(/ {2}/g, " ").trim());
+    });
+    if (params.suffix === "1" || params.suffix === "-1") out = out.map(function (l) {
+        var type = nodeTypeOf(l);
+        if (type === "shadowsocks" && /ssr-protocol=/.test(l)) type = "shadowsocksr";
+        var label = TYPE_LABELS[type] ? "「" + typeGlyph(TYPE_LABELS[type][0], "0", false) + "」" : "";
+        if (!label) return l;
+        if (params.suffix === "1") return type === "socks5" ? l : setNodeTag(l, nodeTag(l) + " " + label);
+        return setNodeTag(l, " " + label + " " + nodeTag(l));
+    });
+    out = out.map(function (l) { return expandPlaceholders(l, l, 0, params, resourceTag); });
+    if (params.sort === "x") {
+        for (var i = out.length - 1; i > 0; i--) { var j = Math.floor(Math.random() * (i + 1)); var t = out[i]; out[i] = out[j]; out[j] = t; }
+    } else if (params.sort === "1") out.sort(sortCompare);
+    else if (params.sort === "-1") out.sort(function (a, b) { return sortCompare(b, a); });
+    else if (params.sort && params.sort !== "0") out = sortGrouped(out, params.sort, params.sortx);
+    var seen = {}, nextSuffix = {}, result = [];
+    out.forEach(function (line) {
+        var tag = nodeTag(line);
+        tag = tag.replace(/\$index([0-8])?/g, function (_, s) {
+            var n = String(result.length + 1);
+            return !s || s === "0" ? n : applyNpt(n, s);
+        });
+        line = setNodeTag(line, tag);
+        if (!tag) {
+            var hostPart = (line.split("=")[1] || "").split(",")[0].trim();
+            var type2 = nodeTypeOf(line);
+            if (type2 === "shadowsocks" && /ssr-protocol=/.test(line)) type2 = "shadowsocksr";
+            var lbl = TYPE_LABELS[type2] ? typeGlyph(TYPE_LABELS[type2][0], "3", false) : type2;
+            tag = lbl + " | " + hostPart.replace(/:\d+$/, "");
+            line = setNodeTag(line, tag);
+        }
+        tag = tag.replace(/\s+$/, "");
+        if (params.cap === "1") tag = tag.toUpperCase();
+        else if (params.cap === "-1") tag = tag.toLowerCase();
+        else if (params.cap === "0") tag = tag.split(" ").map(function (w) { return w.slice(0, 1).toUpperCase() + w.slice(1).toLowerCase(); }).join(" ");
         if (params.ptn) tag = applyPtn(tag, params.ptn);
         if (params.npt) tag = applyNpt(tag, params.npt);
-        if (params.host) {
-            var hostVal = params.host.replace(/☠️$/, "");
-            if (/tls-host=/.test(line)) line = line.replace(/tls-host=[^,]*/, "tls-host=" + hostVal);
-            else if (/obfs-host=/.test(line)) line = line.replace(/obfs-host=[^,]*/, "obfs-host=" + hostVal);
-            else if (/☠️$/.test(params.host)) line = line.replace(/, tag=/, ", tls-host=" + hostVal + ", tag=");
+        var key = tag.trim();
+        if (seen[key]) {
+            if (params.del === "1") return;
+            var base = tag, next = nextSuffix[key] || 1;
+            do { tag = base + " " + applyNpt(String(next++), "5") + " "; } while (seen[tag.trim()]);
+            nextSuffix[key] = next;
         }
-        if (params.cap === "1") tag = tag.toUpperCase();
-        if (params.cap === "-1") tag = tag.toLowerCase();
-        if (params.cap === "2") tag = tag.replace(/\b[a-z]/g, function (c) { return c.toUpperCase(); });
-        if (params.suffix === "1" || params.suffix === "-1") {
-            var sl = TYPE_LABELS[nodeTypeOf(line)] || [nodeTypeOf(line)];
-            var glyph = "「" + applyPtn(sl[0], "3") + "」";
-            tag = params.suffix === "1" ? tag + " " + glyph : glyph + " " + tag;
-        }
-        if (params.tls13 === "1" && !/tls13=/.test(line)) line = line.replace(/, tag=/, ", tls13=true, tag=");
-        if (params.obfs === "vhttp") line = line.replace(/obfs=[^,]*/, "obfs=vmess-http");
-        if (params.obfs === "shttp") line = line.replace(/obfs=[^,]*/, "obfs=shadowsocks-http");
-        return setNodeTag(line, tag);
-    });
-    if (params.sort === "1") out.sort(function (a, b) { return nodeTag(a).localeCompare(nodeTag(b)); });
-    if (params.sort === "-1") out.sort(function (a, b) { return nodeTag(b).localeCompare(nodeTag(a)); });
-    if (params.sort === "x") out.sort(function () { return Math.random() - 0.5; });
-    if (params.sort && /[<>]/.test(params.sort)) out = sortGrouped(out, params.sort);
-    if (params.sortx === "1" || params.sortx === "-1") {
-        var dir = params.sortx === "1" ? 1 : -1;
-        out = out.map(function (l, i) { return { l: l, i: i }; }).sort(function (a, b) {
-            var ga = nodeTag(a.l).replace(/[0-9]+$/, ""), gb = nodeTag(b.l).replace(/[0-9]+$/, "");
-            return ga === gb ? dir * nodeTag(a.l).localeCompare(nodeTag(b.l)) || a.i - b.i : a.i - b.i;
-        }).map(function (x) { return x.l; });
-    }
-    if (params.srename) {
-        try { out = runUserScript(params.srename, out, "srename"); } catch (e) { notifyOnce("✅ 节点导入成功", "脚本重命名失败，请检查 srename 参数。"); }
-    }
-    if (params.del === "1") {
-        var dseen = {};
-        out = out.filter(function (line) { var t = nodeTag(line); if (dseen[t]) return false; dseen[t] = 1; return true; });
-    }
-    var seen = {};
-    out = out.map(function (line, idx) {
-        var tag = nodeTag(line);
-        if (seen[tag]) { seen[tag]++; line = setNodeTag(line, tag + " " + seen[tag]); }
-        else seen[tag] = 1;
+        seen[tag.trim()] = 1;
+        line = setNodeTag(line, tag);
         if (params.checkurl) line = line + ", server_check_url=" + params.checkurl;
-        return line;
+        if (params.uot === "1" && gate(665) && /^shadowsocks\s*=/.test(line)) {
+            line = /udp-over-tcp\s*=\s*false/.test(line) ? line.replace(/udp-over-tcp\s*=\s*false/, "udp-over-tcp=true") : line + ", udp-over-tcp=true";
+        }
+        result.push(line);
     });
-    return out;
+    return result;
 }
 
+function nodeGateSkip(line) {
+    var type = nodeTypeOf(line), b = buildNum();
+    if (type === "vless" && b < 821) return "需要 Quantumult X build 821+";
+    if (type === "anytls" && b < 914) return "需要 Quantumult X build 914+";
+    if (type === "hysteria2" && b < 965) return "需要 Quantumult X build 965+";
+    if (type === "mieru" && b < 968) return "需要 Quantumult X build 968+";
+    if (/gecko-password=/.test(line) && b < 969) return "Gecko 需要 build 969+";
+    return null;
+}
 function parseNodes(content, params, resourceTag) {
     var text = content.trim();
     var lines = [];
+    function keep(line, raw) {
+        if (!line) { parseNodes.unsupported = (parseNodes.unsupported || []).concat(raw); return; }
+        var skip = nodeGateSkip(line);
+        if (skip) { parseNodes.unsupported = (parseNodes.unsupported || []).concat(raw + " | " + skip); return; }
+        lines.push(line);
+    }
     var sip = parseSIP008(text, params);
-    if (sip) { lines = sip.lines; parseNodes.lastInfo = sip.info; return processNodes(lines, params, resourceTag); }
+    if (sip) { sip.lines.forEach(function (l) { keep(l, l); }); parseNodes.lastInfo = sip.info; return processNodes(lines, params, resourceTag); }
     var ssd = parseSSD(text, params);
-    if (ssd) return processNodes(ssd, params, resourceTag);
+    if (ssd) { ssd.forEach(function (l) { keep(l, l); }); return processNodes(lines, params, resourceTag); }
     var decoded = text;
-    if (!/:\/\//.test(text) && !/\n/.test(text) && /^[A-Za-z0-9+/=_-]+$/.test(text.replace(/\s/g, ""))) {
-        try { var d = b64decode(text); if (/:\/\//.test(d) || /^proxies:/m.test(d)) decoded = d; } catch (e) { /* keep */ }
+    if (!/:\/\//.test(text) && /^[A-Za-z0-9+/=_\s-]+$/.test(text) && text.replace(/\s/g, "").length >= 8) {
+        try {
+            var d = b64decode(text);
+            if (/:\/\//.test(d) || /^proxies:/m.test(d) || /^\s*[\[{]/.test(d) || /^(shadowsocks|vmess|vless|trojan|anytls|http|socks5|hysteria2|mieru)\s*=/m.test(d)) decoded = d;
+        } catch (e) { /* keep */ }
+    }
+    /* v2rayN VMess JSON：单对象或数组 */
+    if (/^\s*[\[{]/.test(decoded)) {
+        try {
+            var json = JSON.parse(decoded);
+            var records = Array.isArray(json) ? json : [json];
+            if (records.length && records.every(function (r) { return r && typeof r === "object" && "add" in r && "id" in r; })) {
+                records.forEach(function (r) { keep(vmessRecordToQX(r, params), JSON.stringify(r)); });
+                return processNodes(lines, params, resourceTag);
+            }
+        } catch (e) { /* not JSON */ }
     }
     if (/^proxies:/m.test(decoded) || /^proxy-providers:/m.test(decoded)) {
         var yaml = parseYAML(decoded);
         var providers = yaml["proxy-providers"] || {};
         var pnames = Object.keys(providers);
-        if (pnames.length) notifyOnce("✅ 节点导入成功", "Clash provider " + pnames.length + " 个未导入 | HTTP 地址无效或指向当前资源。");
+        if (pnames.length) notifyOnce("⚠️ 节点处理需检查", "Clash provider " + pnames.length + " 个未导入 | HTTP 地址无效或指向当前资源。");
         var proxies = yaml.proxies || [];
-        lines = proxies.map(function (n) {
+        proxies.forEach(function (n) {
             var flat = flattenClashNode(n);
             if ((flat.type || "").toLowerCase() === "mieru") {
-                return nodeLine("mieru", flat.server, flat.port, { username: flat.username || "", password: flat.password || "", "udp-relay": "false" }, flat.name);
+                keep(nodeLine("mieru", flat.server, flat.port, { username: flat.username || "", password: flat.password || "", "udp-relay": flat.udp === "true" ? "true" : "false" }, flat.name), flat.name || "mieru");
+                return;
             }
-            if (UNSUPPORTED_SCHEMES[(flat.type || "").toLowerCase()]) { parseNodes.unsupported = (parseNodes.unsupported || []).concat(flat.type); return null; }
-            return clashToQX(flat, params);
+            if (UNSUPPORTED_SCHEMES[(flat.type || "").toLowerCase()]) { parseNodes.unsupported = (parseNodes.unsupported || []).concat(flat.type); return; }
+            keep(clashToQX(flat, params), flat.name || flat.type || "clash");
         });
         return processNodes(lines, params, resourceTag);
     }
@@ -783,17 +1035,25 @@ function parseNodes(content, params, resourceTag) {
     rows.forEach(function (row) {
         row = row.trim();
         if (!row || row[0] === "#" || row[0] === ";") return;
-        if (/^(shadowsocks|vmess|vless|trojan|anytls|http|socks5|hysteria2|mieru)\s*=/.test(row)) { lines.push(row); return; }
+        if (/^(shadowsocks|vmess|vless|trojan|anytls|http|socks5|hysteria2|mieru)\s*=/.test(row)) {
+            if (!/(?:^|,)\s*tag=/.test(row)) { parseNodes.unrecognized = true; return; }
+            keep(row, row);
+            return;
+        }
         var scheme = (row.match(/^([a-z0-9+.-]+):\/\//i) || [])[1];
         if (scheme && UNSUPPORTED_SCHEMES[scheme.toLowerCase()]) { parseNodes.unsupported = (parseNodes.unsupported || []).concat(row); return; }
         if (scheme && (scheme.toLowerCase() === "mieru" || scheme.toLowerCase() === "mierus")) {
-            var ml = convertMieru(row, params); if (ml) lines.push(ml); return;
+            keep(convertMieru(row, params), row);
+            return;
         }
-        var converted = convertURI(row, params);
-        if (converted) { lines.push(converted); return; }
+        if (scheme) {
+            if (/^(ss|ssr|vmess|vless|trojan|anytls|https?|socks|ssocks|hysteria2|hy2|ssd)$/.test(scheme.toLowerCase())) keep(convertURI(row, params), row);
+            else parseNodes.unrecognized = true;
+            return;
+        }
         var named = parseNamedNodeLine(row, params);
         if (named && named.unsupported) { parseNodes.unsupported = (parseNodes.unsupported || []).concat(row); return; }
-        if (named) lines.push(named);
+        if (named) keep(named, row);
     });
     return processNodes(lines, params, resourceTag);
 }
@@ -811,13 +1071,13 @@ function processRules(content, params, isFilter) {
         }
         return true;
     });
-    if (params.inhn) hostnames = hostnames.filter(function (h) { return keywordMatch(h, params.inhn); });
-    if (params.outhn) hostnames = hostnames.filter(function (h) { return !keywordMatch(h, params.outhn); });
-    if (params.in) rows = rows.filter(function (r) { return keywordMatch(r, params.in); });
-    if (params.out) rows = rows.filter(function (r) { return !keywordMatch(r, params.out); });
+    if (params.inhn) hostnames = hostnames.filter(function (h) { return keywordMatch(h, params.inhn, paramTerms(params, "inhn")); });
+    if (params.outhn) hostnames = hostnames.filter(function (h) { return !keywordMatch(h, params.outhn, paramTerms(params, "outhn")); });
+    if (params.in) rows = rows.filter(function (r) { return keywordMatch(r, params.in, paramTerms(params, "in")); });
+    if (params.out) rows = rows.filter(function (r) { return !keywordMatch(r, params.out, paramTerms(params, "out")); });
     if (params.regex) { var r1 = new RegExp(params.regex, "i"); rows = rows.filter(function (r) { return r1.test(r); }); }
     if (params.regout) { var r2 = new RegExp(params.regout, "i"); rows = rows.filter(function (r) { return !r2.test(r); }); }
-    if (params.replace) rows = rows.map(function (r) { return applyAssignments(r, params.replace, true); });
+    if (params.replace) rows = rows.map(function (r) { var np = splitNote(r); return joinNote(np.note, applyAssignments(np.body, params.replace, true, params.__replace)); });
     if (params.cdn) rows = rows.map(function (r) {
         return r.replace(/https:\/\/raw\.githubusercontent\.com\/([^/]+)\/([^/]+)\/([^/]+)\//g, "https://fastly.jsdelivr.net/gh/$1/$2@$3/");
     });
@@ -836,17 +1096,7 @@ function processRules(content, params, isFilter) {
             if (params.via) parts.push("via-interface=" + (params.via === "0" ? "%TUN%" : params.via));
             return parts.join(", ");
         });
-        if (params.pset) {
-            var maps = params.pset.split("+").map(function (item) {
-                var i = item.indexOf("@");
-                return i < 0 ? null : { re: new RegExp(item.slice(0, i), "i"), policy: item.slice(i + 1) };
-            }).filter(Boolean);
-            rows = rows.map(function (row) {
-                var parts = row.split(",").map(function (s) { return s.trim(); });
-                maps.forEach(function (m) { if (m.re.test(parts[1] || "") || m.re.test(parts[2] || "")) parts[2] = m.policy; });
-                return parts.join(", ");
-            });
-        }
+        rows = applyPset(rows, params);
     }
     var seen = {}, deduped = [];
     rows.forEach(function (r) { if (!seen[r]) { seen[r] = 1; deduped.push(r); } });
@@ -860,8 +1110,8 @@ function processRules(content, params, isFilter) {
 
 
 /* ---- 长尾补齐：字形/占位符/脚本/排序分组 ---- */
-var SUPER_SMALL = { a: "ᵃ", b: "ᵇ", c: "ᶜ", d: "ᵈ", e: "ᵉ", f: "ᶠ", g: "ᵍ", h: "ʰ", i: "ⁱ", j: "ʲ", k: "ᵏ", l: "ˡ", m: "ᵐ", n: "ⁿ", o: "ᵒ", p: "ᵖ", r: "ʳ", s: "ˢ", t: "ᵗ", u: "ᵘ", v: "ᵛ", w: "ʷ", x: "ˣ", y: "ʸ", z: "ᶻ" };
-var SMALL_CAPS = { a: "ᴬ", b: "ᴮ", c: "ᴰ", d: "ᴰ", e: "ᴱ", f: "ᶠ", g: "ᴳ", h: "ᴴ", i: "ᴵ", j: "ᴶ", k: "ᴷ", l: "ᴸ", m: "ᴹ", n: "ᴺ", o: "ᴼ", p: "ᴾ", q: "ᵠ", r: "ᴿ", s: "ˢ", t: "ᵀ", u: "ᵁ", v: "ⱽ", w: "ᵂ", x: "ˣ", y: "ʸ", z: "ᶻ" };
+var SUPER_SMALL = { a: "ᵃ", b: "ᵇ", c: "ᶜ", d: "ᵈ", e: "ᵉ", f: "ᶠ", g: "ᵍ", h: "ʰ", i: "ⁱ", j: "ʲ", k: "ᵏ", l: "ˡ", m: "ᵐ", n: "ⁿ", o: "ᵒ", p: "ᵖ", q: "ᵒ⃒", r: "ʳ", s: "ˢ", t: "ᵗ", u: "ᵘ", v: "ᵛ", w: "ʷ", x: "ˣ", y: "ʸ", z: "ᙆ" };
+var SMALL_CAPS = { a: "ᴬ", b: "ᴮ", c: "ᒼ", d: "ᴰ", e: "ᴱ", f: "ᶠ", g: "ᴳ", h: "ᴴ", i: "ᴵ", j: "ᴶ", k: "ᴷ", l: "ᴸ", m: "ᴹ", n: "ᴺ", o: "ᴼ", p: "ᴾ", q: "ᴼ̴", r: "ᴿ", s: "ˢ", t: "ᵀ", u: "ᵁ", v: "ᵛ", w: "ᵂ", x: "ˣ", y: "ʸ", z: "ᙆ" };
 function glyphLetter(ch, style) {
     var up = ch.toUpperCase(), lo = ch.toLowerCase(), code = up.charCodeAt(0) - 65;
     if (code < 0 || code > 25) return ch;
@@ -869,7 +1119,7 @@ function glyphLetter(ch, style) {
         case "1": return String.fromCodePoint(0x1F170 + code);
         case "2": return String.fromCodePoint(0x1F130 + code);
         case "3": return String.fromCodePoint(0x1D400 + code);
-        case "4": return String.fromCodePoint(0x1D5EE + code);
+        case "4": return lo === "i" ? "i" : lo === "t" ? "𝐭" : String.fromCodePoint(0x1D5EE + code);
         case "5": return up === "C" ? "ℂ" : up === "H" ? "ℍ" : up === "N" ? "ℕ" : up === "P" ? "ℙ" : up === "Q" ? "ℚ" : up === "R" ? "ℝ" : up === "Z" ? "ℤ" : String.fromCodePoint(0x1D538 + code);
         case "6": return String.fromCodePoint(0x1D552 + code);
         case "7": return SUPER_SMALL[lo] || ch;
@@ -883,7 +1133,7 @@ function glyphDigit(ch, style) {
     switch (String(style)) {
         case "1": return d === 0 ? "⓪" : String.fromCodePoint(0x2460 + d - 1);
         case "2": return d === 0 ? "⓪" : String.fromCodePoint(0x2776 + d - 1);
-        case "3": return d === 0 ? "⓪" : String.fromCodePoint(0x24F5 + d - 1);
+        case "3": return "⓪⓵⓶⓷⓸⓹⓺⓼⓻⓽"[d];
         case "4": return String.fromCodePoint(0x1D7D8 + d);
         case "5": return "⁰¹²³⁴⁵⁶⁷⁸⁹"[d];
         case "6": return "₀₁₂₃₄₅₆₇₈₉"[d];
@@ -892,43 +1142,48 @@ function glyphDigit(ch, style) {
         default: return ch;
     }
 }
-function applyPtn(text, style) { return String(text).replace(/[A-Za-z]/g, function (c) { return glyphLetter(c, style); }); }
+function applyPtn(text, style) { if (!/^[1-8]$/.test(String(style))) return String(text); return String(text).toLowerCase().replace(/[a-z]/g, function (c) { return glyphLetter(c, style); }); }
 function applyNpt(text, style) { return String(text).replace(/[0-9]/g, function (c) { return glyphDigit(c, style); }); }
-var TYPE_LABELS = { shadowsocks: ["ss", "SS"], vmess: ["vmess", "VM"], vless: ["vless", "VL"], trojan: ["trojan", "TR"], anytls: ["anytls", "AT"], http: ["http", "HT"], socks5: ["socks5", "SK"], hysteria2: ["hysteria2", "HY"], mieru: ["mieru", "MI"] };
+var TYPE_LABELS = { shadowsocks: ["ss", "SS"], shadowsocksr: ["ssr", "SR"], vmess: ["vmess", "VM"], vless: ["vless", "VL"], trojan: ["trojan", "TR"], anytls: ["anytls", "AT"], http: ["http", "HT"], socks5: ["socks", "SK"], hysteria2: ["hy2", "HY"], mieru: ["mieru", "MI"] };
 function nodeTypeOf(line) { var m = String(line).match(/^([a-z0-9]+)\s*=/i); return m ? m[1].toLowerCase() : ""; }
 function typeGlyph(label, style, short) {
-    var text = short ? label.toUpperCase() : label.toLowerCase();
+    var text = label.toLowerCase();
+    function map(fn) { return text.split("").map(fn).join(""); }
     switch (String(style)) {
-        case "0": return applyPtn(text, "3");
-        case "1": return applyPtn(text.toUpperCase(), "3");
-        case "2": return text.split("").map(function (c) { return String.fromCodePoint(0x1F150 + c.toLowerCase().charCodeAt(0) - 97); }).join("");
-        case "3": return text.split("").map(function (c) { return String.fromCodePoint(0x1F170 + c.toLowerCase().charCodeAt(0) - 97); }).join("");
-        case "4": return text.split("").map(function (c) { return String.fromCodePoint(0x24D0 + c.toLowerCase().charCodeAt(0) - 97); }).join("");
-        case "5": return applyPtn(text.toUpperCase(), "2");
-        case "6": return applyPtn(text.toUpperCase(), "5");
-        case "7": return applyPtn(text, "7");
-        case "8": return text.toUpperCase();
-        default: return text;
+        case "0": return map(function (c) { return /[0-9]/.test(c) ? String.fromCodePoint(0x1D7CE + Number(c)) : String.fromCodePoint(0x1D41A + c.charCodeAt(0) - 97); });
+        case "1": return map(function (c) { return /[0-9]/.test(c) ? String.fromCodePoint(0x1D7CE + Number(c)) : String.fromCodePoint(0x1D400 + c.charCodeAt(0) - 97); });
+        case "2": return map(function (c) { return /[0-9]/.test(c) ? "⓪❶❷❸❹❺❻❼❽❾"[Number(c)] : String.fromCodePoint(0x1F150 + c.charCodeAt(0) - 97); });
+        case "3": return map(function (c) { return /[0-9]/.test(c) ? c : String.fromCodePoint(0x1F170 + c.charCodeAt(0) - 97); });
+        case "4": return map(function (c) { return /[0-9]/.test(c) ? "⓪①②③④⑤⑥⑦⑧⑨"[Number(c)] : String.fromCodePoint(0x24D0 + c.charCodeAt(0) - 97); });
+        case "5": return map(function (c) { return /[0-9]/.test(c) ? c : String.fromCodePoint(0x1F130 + c.charCodeAt(0) - 97); });
+        case "6": return map(function (c, i) {
+            if (/[0-9]/.test(c)) return String.fromCodePoint(0x1D7D8 + Number(c));
+            if (i === 0 || short) return glyphLetter(c, "5");
+            return String.fromCodePoint(0x1D552 + c.charCodeAt(0) - 97);
+        });
+        case "7": return map(function (c) { return /[0-9]/.test(c) ? "⁰¹²³⁴⁵⁶⁷⁸⁹"[Number(c)] : (SUPER_SMALL[c] || c); });
+        case "8": return label === "anytls" && !short ? "𝖠𝖭𝖸𝖳𝖫𝖲" : text.toUpperCase();
+        default: return text.toUpperCase();
     }
 }
 function expandPlaceholders(text, line, index, params, resourceTag) {
-    var type = nodeTypeOf(line), labels = TYPE_LABELS[type] || [type, type.toUpperCase()];
-    if (/ssr-protocol=/.test(line)) labels = ["ssr", "SR"];
+    var type = nodeTypeOf(line);
+    if (type === "shadowsocks" && /ssr-protocol=/.test(line)) type = "shadowsocksr";
+    var labels = TYPE_LABELS[type] || [type, type.toUpperCase()];
     var out = String(text);
-    out = out.replace(/\$type([0-8])s/g, function (_, s) { return typeGlyph(labels[1], s, true); });
-    out = out.replace(/\$types/g, labels[1]);
-    out = out.replace(/\$typeu/g, applyPtn(labels[1], "8"));
-    out = out.replace(/\$type([0-8])/g, function (_, s) { return typeGlyph(labels[0], s, false); });
-    out = out.replace(/\$type/g, labels[0].toUpperCase());
-    out = out.replace(/\$index([0-8])/g, function (_, s) { return s === "0" ? String(index + 1) : applyNpt(String(index + 1), s); });
-    out = out.replace(/\$index/g, String(index + 1));
-    out = out.replace(/\$emoji([12])?/g, function (_, s) { return regionFlag(nodeTag(line), s || "1"); });
+    out = out.replace(/\$type([0-8])s(?![a-zA-Z0-9])/g, function (_, s) { return typeGlyph(labels[1], s, true); });
+    out = out.replace(/\$types(?![a-zA-Z0-9])/g, typeGlyph(labels[1], "8", true));
+    out = out.replace(/\$typeu(?![a-zA-Z0-9])/g, typeGlyph(labels[1], "7", true));
+    out = out.replace(/\$type([0-8])(?![a-zA-Z0-9])/g, function (_, s) { return typeGlyph(labels[0], s, false); });
+    out = out.replace(/\$type(?![a-zA-Z0-9])/g, typeGlyph(labels[0], "8", false));
+    out = out.replace(/\$emoji([12])?/g, function (_, s) { return regionFlag(nodeTag(line), s || "2"); });
     out = out.replace(/\$tag([0-8])([0-8])?/g, function (_, a, b) {
         var t = resourceTag || "";
-        if (b) return applyNpt(applyPtn(t, a), b);
-        return applyPtn(t, a);
+        if (a === "0" && !b) return t;
+        var r = a === "0" ? t : applyPtn(t, a);
+        return b && b !== "0" ? applyNpt(r, b) : r;
     });
-    out = out.replace(/\$tag/g, resourceTag || "");
+    out = out.replace(/\$tag(?![0-9a-zA-Z])/g, resourceTag || "");
     return out;
 }
 function runUserScript(encoded, servers, kind) {
@@ -962,20 +1217,30 @@ function runUserScript(encoded, servers, kind) {
     if (kind === "sfilter") return servers.filter(function (_, i) { return !!out[i]; });
     return servers.map(function (l, i) { return setNodeTag(l, String(out[i])); });
 }
-function sortGrouped(lines, expr) {
-    var gt = expr.indexOf(">") >= 0;
-    var keys = expr.split(gt ? ">" : "<").map(function (s) { return s.trim(); }).filter(Boolean);
-    function rank(line) {
-        for (var i = 0; i < keys.length; i++) {
-            var hit;
-            try { hit = new RegExp(keys[i], "i").test(line); } catch (e) { hit = line.indexOf(keys[i]) >= 0; }
-            if (hit) return gt ? i : keys.length - i;
+function sortGrouped(lines, expr, sortx) {
+    var lt = expr.indexOf("<") >= 0;
+    var keys = expr.split(lt ? "<" : ">");
+    var regs = keys.map(function (k) { try { return new RegExp(k, "i"); } catch (e) { return null; } });
+    var groups = keys.map(function () { return []; });
+    var unmatched = [];
+    lines.forEach(function (line) {
+        for (var i = 0; i < regs.length; i++) {
+            if (regs[i] && regs[i].test(line)) { groups[i].push(line); return; }
         }
-        return gt ? keys.length : 0;
+        unmatched.push(line);
+    });
+    if (sortx === "1") groups.forEach(function (g) { g.sort(sortCompare); });
+    if (sortx === "-1") groups.forEach(function (g) { g.sort(function (a, b) { return sortCompare(b, a); }); });
+    var out = [];
+    if (!lt) {
+        groups.forEach(function (g) { out = out.concat(g); });
+        out = out.concat(unmatched.sort(sortCompare));
+    } else {
+        unmatched.sort(function (a, b) { return sortCompare(b, a); });
+        out = out.concat(unmatched);
+        for (var i = groups.length - 1; i >= 0; i--) out = out.concat(groups[i]);
     }
-    return lines.map(function (l, i) { return { l: l, i: i, r: rank(l) }; })
-        .sort(function (a, b) { return a.r - b.r || a.i - b.i; })
-        .map(function (x) { return x.l; });
+    return out;
 }
 
 /* ---- YAML 子集解析（锚点/合并键/flow/嵌套） ---- */
@@ -1055,7 +1320,12 @@ function parseYAML(text) {
             var an = null;
             if (am) { an = am[1]; val = am[2]; }
             var parsed;
-            if (val === "") parsed = pos < lines.length && indentOf(lines[pos]) > ind ? parseBlock(ind + 1) : null;
+            if (/^[|>][+-]?\d*$/.test(val)) {
+                var blockLines = [];
+                while (pos < lines.length && indentOf(lines[pos]) > ind) { blockLines.push(lines[pos].trim()); pos++; }
+                parsed = blockLines.join(val[0] === ">" ? " " : "\n").trim();
+            }
+            else if (val === "") parsed = pos < lines.length && indentOf(lines[pos]) > ind ? parseBlock(ind + 1) : null;
             else parsed = flow(val);
             if (an) anchors[an] = parsed;
             if (key === "<<" && parsed && typeof parsed === "object") {
@@ -1120,8 +1390,7 @@ function convertSurgeLine(name, type, host, port, o, params) {
     function tls(sni) {
         f["over-tls"] = "true";
         if (sni) f["tls-host"] = sni;
-        f["tls-verification"] = params.cert === "-1" || boolOpt(o["skip-cert-verify"], false) ? "false" : "true";
-        if (params.cert && params.cert !== "1" && params.cert !== "-1") f["tls-verification"] = params.cert;
+        f["tls-verification"] = certValue(params, boolOpt(o["skip-cert-verify"], false) ? "false" : "true");
     }
     if (type === "ss" || type === "shadowsocks") {
         f.method = o["encrypt-method"] || o.method || "aes-256-gcm";
@@ -1140,7 +1409,12 @@ function convertSurgeLine(name, type, host, port, o, params) {
             if (wh) f["obfs-host"] = wh[1].trim();
             if (f.obfs === "wss") { f["tls-verification"] = boolOpt(o["skip-cert-verify"], false) ? "false" : "true"; }
         } else if (boolOpt(o.tls, false)) tls(o.sni || o["tls-host"]);
-        if (type === "vmess") f.aead = boolOpt(o["vmess-aead"], true) ? "true" : "false";
+        if (f.obfs === "wss" && !o.__loon) f.tls13 = "false";
+        if (o.__loon) {
+            if (udp !== undefined) f["udp-relay"] = udp ? "true" : "false";
+            if (tfo !== undefined) f["fast-open"] = tfo ? "true" : "false";
+            return nodeLine(type, host, port, f, name);
+        }
         return finish(type);
     }
     if (type === "trojan") { f.password = o.password || ""; tls(o.sni); if (boolOpt(o.ws, false)) { f.obfs = "wss"; delete f["over-tls"]; if (o["ws-path"]) f["obfs-uri"] = o["ws-path"]; } return finish("trojan"); }
@@ -1196,6 +1470,7 @@ function parseNamedNodeLine(row, params) {
         if (o["obfs-host"] === undefined && o["obfs-host"]) o["obfs-host"] = o["obfs-host"];
     }
     if ((type === "vmess" || type === "vless") && rest.length && rest[0].indexOf("=") < 0) {
+        o.__loon = 1;
         o["encrypt-method"] = rest[0].trim() === "auto" ? "aes-128-gcm" : rest[0].trim();
         if (rest[1]) o.username = stripQuotes(rest[1].trim());
         o = merge(o, kvOptions(rest.slice(2)));
@@ -1253,7 +1528,8 @@ function parseSIP008(text, params) {
     });
     var info;
     if (data.bytes_used !== undefined || data.bytes_remaining !== undefined) {
-        info = { bytes_used: Number(data.bytes_used || 0), bytes_remaining: Number(data.bytes_remaining || 0), expire_date: data.expiry || data.expire_date || "" };
+        info = { bytes_used: Number(data.bytes_used || 0), bytes_remaining: Number(data.bytes_remaining || 0) };
+        if (data.expiry || data.expire_date) info.expire_date = data.expiry || data.expire_date;
     }
     return { lines: lines, info: info };
 }
@@ -1271,15 +1547,24 @@ function parseSSD(text, params) {
     });
 }
 function convertMieru(uri, params) {
-    var p = splitURI(uri); if (!p) return null;
-    var a = splitAuthority(p.rest);
-    if (!a.host || !a.port) return null;
-    var ui = a.userinfo, user = "", pass = "";
-    var ci = ui.indexOf(":");
-    user = safeDecode(ci >= 0 ? ui.slice(0, ci) : ui);
-    pass = ci >= 0 ? safeDecode(ui.slice(ci + 1)) : "";
-    var f = { username: user, password: pass, "udp-relay": "false" };
-    return nodeLine("mieru", a.host, a.port, f, p.tag);
+    if (/^mieru:\/\//i.test(uri)) return null;
+    var m = uri.match(/^mierus:\/\/([^/?#\s]+)\?([^#]+)(?:#(.*))?$/i);
+    if (!m) return null;
+    var at = m[1].lastIndexOf("@"), colon = m[1].indexOf(":");
+    if (colon < 1 || at <= colon + 1 || at === m[1].length - 1) return null;
+    var q = parseQuery(m[2]);
+    var protocol = (q.protocol || q.transport || "").toUpperCase();
+    if (q.protocol && q.transport && q.protocol.toUpperCase() !== q.transport.toUpperCase()) return null;
+    if (!q.profile || !/^\d+$/.test(q.port || "") || protocol !== "TCP") return null;
+    var allowed = { profile: 1, port: 1, protocol: 1, transport: 1, udp: 1, "user-hint-is-mandatory": 1, "handshake-mode": 1 };
+    if (Object.keys(q).some(function (k) { return !allowed[k]; })) return null;
+    if (q["handshake-mode"] && q["handshake-mode"] !== "HANDSHAKE_STANDARD") return null;
+    var f = {
+        username: safeDecode(m[1].slice(0, colon)),
+        password: safeDecode(m[1].slice(colon + 1, at)),
+        "udp-relay": q.udp === undefined ? "true" : (/^(true|1)$/i.test(q.udp) ? "true" : "false"), "udp-over-tcp": "true"
+    };
+    return nodeLine("mieru", m[1].slice(at + 1), q.port, f, safeDecode(m[3] || "") || q.profile);
 }
 var UNSUPPORTED_SCHEMES = { tuic: "TUIC", wireguard: "WireGuard", snell: "Snell", hysteria: "Hysteria", naive: "NaiveProxy" };
 
@@ -1448,10 +1733,39 @@ function convertLoonRewriteRow(row, report) {
     if (rm) return pat + " url " + rm[1] + " " + rm[2];
     return null;
 }
+function splitNote(row) {
+    var m = String(row).match(/^(\{#[^\n]*?#\})[ \t]*(.*)$/);
+    return m ? { note: m[1], body: m[2] } : { note: "", body: String(row) };
+}
+function noteBody(row) { return splitNote(row).body; }
+function joinNote(note, body) { return note && buildNum() >= 950 ? note + body : body; }
+function applyPset(rows, params) {
+    if (!params.__pset) return rows;
+    params.__pset.forEach(function (m) {
+        rows = rows.map(function (row) {
+            var parts0 = splitNote(row);
+            var fields = parts0.body.split(",");
+            var policyField = /^-?final\s*$/i.test(fields[0]) ? 1 : 2;
+            if (fields.length > policyField && (m.pattern.test(fields[1].trim()) || policyField === 2 && fields[2] && m.pattern.test(fields[2].trim()))) {
+                fields[policyField] = m.value;
+            }
+            return joinNote(parts0.note, fields.join(","));
+        });
+    });
+    return rows;
+}
 function isRuleRow(row) {
-    return /^(DOMAIN|HOST|IP-CIDR|IP6-CIDR|GEOIP|FINAL|MATCH|URL-REGEX|DOMAIN-REGEX|USER-AGENT|PROCESS-NAME|DEST-PORT|SRC-PORT|PROTOCOL|RULE-SET|DOMAIN-SET|AND|OR|NOT)[,-]/i.test(row) || /^(host|ip-cidr|ip6-cidr|geoip|final|user-agent)[,-]/i.test(row);
+    row = noteBody(String(row).trim());
+    return /^(DOMAIN|HOST|IP-CIDR6|IP-CIDR|IP6-CIDR|GEOIP|FINAL|MATCH|URL-REGEX|DOMAIN-REGEX|USER-AGENT|PROCESS-NAME|DEST-PORT|SRC-PORT|PROTOCOL|RULE-SET|DOMAIN-SET|AND|OR|NOT)[,-]/i.test(row) || /^(host|ip-cidr|ip6-cidr|geoip|final|user-agent)[,-]/i.test(row);
 }
 function convertRuleRow(row, params, defaultPolicy) {
+    var noteParts = splitNote(String(row).trim());
+    row = noteParts.body;
+    var converted = convertRuleBody(row, params, defaultPolicy);
+    if (converted === null) return null;
+    return converted.split("\n").map(function (r) { return joinNote(noteParts.note, r); }).join("\n");
+}
+function convertRuleBody(row, params, defaultPolicy) {
     var orM = row.match(/^OR,\(\((.+)\)\),(.+)$/i);
     if (orM) {
         return orM[1].split(/\),\(/).map(function (inner) {
@@ -1461,12 +1775,16 @@ function convertRuleRow(row, params, defaultPolicy) {
     if (/^(AND|NOT)[,\(]/i.test(row.trim())) return null;
     var parts = splitCSVRespectQuotes(row).map(function (s) { return s.trim(); });
     if (parts.length < 2) return row;
-    if (/^(FINAL|MATCH)$/i.test(parts[0])) return "final, " + (params.policy || parts[1]);
+    if (/^MATCH$/i.test(parts[0])) return null;
+    if (/^FINAL$/i.test(parts[0])) {
+        if (parts.length !== 2) return null;
+        return parts[0] + ", " + (params.policy || parts[1]);
+    }
     var type = parts[0];
     if (/^URL-REGEX$/i.test(type)) {
         var pol = (parts[2] || "").toUpperCase();
-        if (pol === "REJECT") return parts[1] + " url reject-200";
-        return row;
+        if (pol === "REJECT") return params.__inFilter ? null : parts[1] + " url reject-200";
+        return params.__inFilter ? null : row;
     }
     if (/^DOMAIN-REGEX$/i.test(type)) {
         var pat = parts[1].replace(/^\^/, "").replace(/\$$/, "").replace(/\\\./g, ".").replace(/\.\*/g, "*");
@@ -1558,31 +1876,45 @@ function flowInfo(info, params) {
 
 
 var notifyQueue = [];
-function notifyOnce(title, body, openUrl) { notifyQueue.push({ title: title, body: body, openUrl: openUrl }); }
+function notifyOnce(title, body, openUrl, critical) { notifyQueue.push({ title: title, body: body, openUrl: openUrl, critical: !!critical }); }
 function addResourceUrl(resources) {
     return "quantumult-x:///add-resource?remote-resource=" + encodeURIComponent(JSON.stringify(resources));
 }
 function flushNotify(params, resource, summary) {
     if (typeof $notify !== "function") return;
-    var tag = String(resource.tag || "资源").slice(0, 40);
-    if (/https?:\/\/|token|password|passwd|secret/i.test(tag)) tag = "资源";
-    var dbg = params.dbg === "1" || params.type === "X";
+    var tag = String(resource.tag || "资源");
+    if (/(?:[a-z][\w+.-]*(?::\/\/|%3a%2f%2f)|(?:password|token|secret|uuid|auth|key)\s*(?:=|%3d))/i.test(tag) || tag === resource.link) tag = "资源";
+    tag = Array.from(tag.replace(/[\x00-\x1f\x7f]/g, " ").trim()).slice(0, 40).join("") || "资源";
+    var dbg = (params.dbg === "1" || params.type === "X") && params.ntf !== "0";
+    var format = resource.type === "filter" ? "分流规则" : resource.type === "rewrite" ? "重写规则" : "节点列表";
+    function withDbg(body) {
+        if (!dbg) return body || "";
+        var detail = "识别格式 | " + format;
+        return body ? body + "\n" + detail : detail;
+    }
     if (params.cnt === "1" && summary) {
-        $notify(summary.title, tag + (summary.count ? " | " + summary.count : ""), (summary.body || "") + (dbg ? "\n识别格式 | " + (resource.type || "server") : ""));
+        $notify(summary.title, tag + (summary.count ? " | " + summary.count : ""), withDbg(summary.body || ""));
         return;
     }
-    if (notifyQueue.length && params.ntf !== "0") {
+    var critical = notifyQueue.some(function (n) { return n.critical || /^❌/.test(n.title); });
+    if (notifyQueue.length && (params.ntf !== "0" || critical)) {
         var first = notifyQueue[0];
-        var body = notifyQueue.slice(0, 3).map(function (n, i) { return (i + 1) + "️⃣ " + n.body; }).join("\n");
+        var bodies = notifyQueue.slice(0, 3).map(function (n) { return n.body; });
+        if (summary && summary.body && params.info === "1") bodies.push(summary.body);
+        var body = bodies.slice(0, 3).map(function (b, i) { return ["1️⃣", "2️⃣", "3️⃣"][i] + " " + b; }).join("\n");
         if (notifyQueue.length > 3) body += "\n—— " + (notifyQueue.length - 3) + "条未展开 ——";
-        if (dbg) body += "\n识别格式 | " + (resource.type || "server");
-        var opts = first.openUrl ? { "open-url": first.openUrl } : undefined;
-        if (opts) $notify(first.title, tag, body, opts);
-        else $notify(first.title, tag, body);
+        var title = summary && summary.title && notifyQueue.every(function (n) { return !n.openUrl; }) ? summary.title : first.title;
+        var subtitle = tag + (summary && summary.count ? " | " + summary.count : "");
+        var opts = first.openUrl && buildNum() >= 670 ? { "open-url": first.openUrl } : undefined;
+        if (opts) $notify(title, subtitle, withDbg(body), opts);
+        else $notify(title, subtitle, withDbg(body));
         return;
     }
-    if ((params.ntf === "1" || params.info === "1" || dbg) && summary)
-        $notify(summary.title, tag + (summary.count ? " | " + summary.count : ""), (summary.body || "") + (dbg ? "\n识别格式 | " + (resource.type || "server") : ""));
+    if ((params.ntf === "1" || params.info === "1") && summary) {
+        var body2 = summary.body || "";
+        if (body2 && params.info === "1") body2 = "1️⃣ " + body2;
+        $notify(summary.title, tag + (summary.count ? " | " + summary.count : ""), withDbg(body2));
+    }
 }
 function isModuleContent(content, params) {
     if (params.type === "module") return true;
@@ -1620,14 +1952,14 @@ function processModule(content, params, resource, report, dstFilter) {
             out.push(convertRuleRow(row, params, loon ? "DIRECT" : undefined));
             return;
         }
-        if (dstFilter) { report.failures.push({ row: row, reason: "无法识别为分流规则" }); return; }
+        if (dstFilter || resource.type === "filter") { report.failures.push({ row: row, reason: "无法识别为分流规则、域名或 IP 地址" }); return; }
         var converted = null;
         if (section === "body rewrite" || /^http-(response|request)\s+\S+\s+\S+\s+\S+/.test(row) && !/script-path=/.test(row)) {
             var br = convertBodyRewriteRow(row);
             if (br) { br.forEach(function (r) { out.push(r); }); return; }
         }
         if (/json-(jq|del|replace)|http-(response|request)-jq/.test(row)) {
-            if (buildNum() && buildNum() < 845) { report.failures.push({ row: row, reason: "jsonjq 需要 Quantumult X build 845 或更新版本" }); return; }
+            if (buildNum() < 845) { report.failures.push({ row: row, reason: "jsonjq 需要 Quantumult X build 845 或更新版本" }); return; }
             converted = convertJsonJQRow(row);
         }
         if (!converted && /data-type=/.test(row)) converted = convertMapLocalRow(row, report);
@@ -1637,7 +1969,7 @@ function processModule(content, params, resource, report, dstFilter) {
         if (!converted && loon) converted = convertLoonRewriteRow(row, report);
         if (!converted) converted = convertURLRewriteRow(row);
         if (!converted && isRuleRow(row)) {
-            if (buildNum() && buildNum() < 844 && resource.type === "rewrite") {
+            if (buildNum() < 844 && resource.type === "rewrite") {
                 report.failures.push({ row: row, reason: "重写资源混合分流需要 Quantumult X build 844 或更新版本" }); return;
             }
             converted = convertRuleRow(row, params, loon ? "DIRECT" : undefined);
@@ -1653,8 +1985,8 @@ function processModule(content, params, resource, report, dstFilter) {
     } else {
         content.split(/\r?\n/).forEach(function (row) { handleRow(row, "rewrite"); });
     }
-    if (params.inhn) hostnames = hostnames.filter(function (h) { return keywordMatch(h, params.inhn); });
-    if (params.outhn) hostnames = hostnames.filter(function (h) { return !keywordMatch(h, params.outhn); });
+    if (params.inhn) hostnames = hostnames.filter(function (h) { return keywordMatch(h, params.inhn, paramTerms(params, "inhn")); });
+    if (params.outhn) hostnames = hostnames.filter(function (h) { return !keywordMatch(h, params.outhn, paramTerms(params, "outhn")); });
     var seen = {}, uniq = [];
     hostnames.forEach(function (h) { if (!seen[h]) { seen[h] = 1; uniq.push(h); } });
     return { rows: out, hostnames: uniq, disabled: disabled };
@@ -1668,8 +2000,8 @@ function applyRuleFilters(rows, params, isRewrite) {
     }
     if (params.in || params.out) {
         rows = rows.filter(function (row) {
-            var inHit = !params.in || keywordMatch(row, params.in);
-            var outHit = params.out && keywordMatch(row, params.out);
+            var inHit = !params.in || keywordMatch(noteBody(row), params.in, paramTerms(params, "in"));
+            var outHit = params.out && keywordMatch(noteBody(row), params.out, paramTerms(params, "out"));
             var keep = inHit && !outHit;
             if (!keep && hide) {
                 if (isRewrite || outHit) disabled.push(disableForm(row));
@@ -1683,6 +2015,7 @@ function applyRuleFilters(rows, params, isRewrite) {
 }
 function processRules2(content, params, resource, report) {
     var isFilter = resource.type === "filter";
+    params.__inFilter = isFilter && params.dst !== "rewrite";
     var dstFilter = params.dst === "filter";
     var v2 = isFilter || params.dst !== "rewrite" ? convertV2rayNRules(content, params, report) : null;
     if (v2 && v2.error) return v2;
@@ -1698,7 +2031,7 @@ function processRules2(content, params, resource, report) {
         content.split(/\r?\n/).forEach(function (r) {
             r = r.trim();
             if (!r || r[0] === "#" || r[0] === ";") return;
-            if (isRuleRow(r)) { rows.push(convertRuleRow(r, params)); return; }
+            if (isRuleRow(r)) { var cv = convertRuleRow(r, params); if (cv) rows.push(cv); else report.failures.push({ row: r, reason: "逻辑组合规则无法直接转换，拆开会改变匹配条件" }); return; }
             var entry = ruleListEntry(r, exact, params.policy || "Shawn");
             if (entry) rows.push(entry);
             else report.failures.push({ row: r, reason: "无法识别为分流规则" });
@@ -1708,20 +2041,16 @@ function processRules2(content, params, resource, report) {
         content.split(/\r?\n/).forEach(function (r) {
             r = r.trim();
             if (!r || r[0] === "#" || r[0] === ";") return;
-            rows.push(isRuleRow(r) ? convertRuleRow(r, params) : r);
+            if (/^URL-REGEX\s*,/i.test(noteBody(r)) && /REJECT/i.test(r)) { report.urlRegexReject = true; return; }
+            if (isRuleRow(r)) {
+                var cv = convertRuleRow(r, params);
+                if (cv) cv.split("\n").forEach(function (x) { rows.push(x); });
+                else report.failures.push({ row: r, reason: /^(AND|NOT|MATCH)[,(]/i.test(noteBody(r)) ? "逻辑组合规则无法直接转换，拆开会改变匹配条件" : "无法识别为分流规则" });
+            } else rows.push(r);
         });
-        if (params.pset) {
-            var maps2 = params.pset.split("+").map(function (item) {
-                var i = item.indexOf("@");
-                return i < 0 ? null : { re: new RegExp(item.slice(0, i), "i"), policy: item.slice(i + 1) };
-            }).filter(Boolean);
-            rows = rows.map(function (row) {
-                var parts = row.split(",").map(function (x) { return x.trim(); });
-                maps2.forEach(function (m) { if (m.re.test(parts[1] || "") || m.re.test(parts[2] || "")) parts[2] = m.policy; });
-                return parts.join(", ");
-            });
-        }
         rows = applyRuleFilters(rows, params, false);
+        if (params.replace) rows = rows.map(function (r) { var np = splitNote(r); return joinNote(np.note, applyAssignments(np.body, params.replace, true, params.__replace)); });
+        rows = applyPset(rows, params);
         var seen2 = {}, dedup2 = [];
         rows.forEach(function (r) { if (!seen2[r]) { seen2[r] = 1; dedup2.push(r); } });
         return { rows: dedup2 };
@@ -1729,22 +2058,11 @@ function processRules2(content, params, resource, report) {
         var base = processRules(content, params, isFilter);
         return { rows: base };
     }
-    if (params.replace) rows = rows.map(function (r) { return applyAssignments(r, params.replace, true); });
+    if (params.replace) rows = rows.map(function (r) { var np = splitNote(r); return joinNote(np.note, applyAssignments(np.body, params.replace, true, params.__replace)); });
     if (params.cdn) rows = rows.map(function (r) {
         return r.replace(/https:\/\/raw\.githubusercontent\.com\/([^/]+)\/([^/]+)\/([^/]+)\//g, "https://fastly.jsdelivr.net/gh/$1/$2@$3/");
     });
-    if (params.pset && isFilter) {
-        var maps = params.pset.split("+").map(function (item) {
-            var i = item.indexOf("@");
-            return i < 0 ? null : { re: new RegExp(item.slice(0, i), "i"), policy: item.slice(i + 1) };
-        }).filter(Boolean);
-        rows = rows.map(function (row) {
-            if (!isRuleRow(row)) return row;
-            var parts = row.split(",").map(function (s) { return s.trim(); });
-            maps.forEach(function (m) { if (m.re.test(parts[1] || "") || m.re.test(parts[2] || "")) parts[2] = m.policy; });
-            return parts.join(", ");
-        });
-    }
+    if (isFilter) rows = applyPset(rows, params);
     rows = applyRuleFilters(rows, params, !isFilter);
     var seen = {}, deduped = [];
     rows.forEach(function (r) { if (!seen[r]) { seen[r] = 1; deduped.push(r); } });
@@ -1804,6 +2122,32 @@ function convertLoonRemote(row, outKey) {
     return out.join(", ");
 }
 
+function detectContentKind(content) {
+    var text = String(content).trim();
+    if (!text) return "";
+    if (/^\s*\[(Proxy|server_local|server_remote)\]/im.test(text) && !/^\s*\[(Rule|URL Rewrite|Script)\]/im.test(text)) return "server";
+    if (/^\s*\[Proxy\]/im.test(text)) return "server";
+    if (/^\s*\[Rule\]/im.test(text)) return "module-rule";
+    if (/^\s*\[(Script|URL Rewrite|Body Rewrite|Map Local|MITM|Mitm|Rewrite)\]/im.test(text)) return "rewrite";
+    if (/^(proxies|proxy-providers)\s*:/m.test(text)) return "server";
+    if (/^\s*[\[{]/.test(text) && /"(add|servers|server_port)"/.test(text)) return "server";
+    var rows = text.split(/\r?\n/).map(function (r) { return noteBody(r.trim()); }).filter(function (r) { return r && r[0] !== "#" && r[0] !== ";"; });
+    if (!rows.length) return "";
+    var nodeRows = rows.filter(function (r) {
+        return /^(ss|ssr|vmess|vless|trojan|anytls|hysteria2|hy2|mierus?|tuic|wireguard|socks|ssocks):\/\//i.test(r) ||
+            /^(shadowsocks|vmess|vless|trojan|anytls|http|socks5|hysteria2|mieru)\s*=/.test(r) ||
+            /^[^=]+=\s*(ss|shadowsocks|vmess|vless|trojan|anytls|https?|socks5|hysteria2|hy2|mieru|tuic|wireguard|snell)\s*,/i.test(r);
+    }).length;
+    var ruleRows = rows.filter(function (r) { return isRuleRow(r) && !/^URL-REGEX/i.test(r); }).length;
+    var rewriteRows = rows.filter(function (r) {
+        return / url(-and-header)?\s+(reject|302|307|script|request|response|echo|jsonjq)/.test(r) || /^hostname\s*=/i.test(r) ||
+            /data-type=(text|tiny-gif)/.test(r) || /json-(jq|del|replace)/.test(r);
+    }).length;
+    if (nodeRows && nodeRows >= ruleRows && nodeRows >= rewriteRows) return "server";
+    if (rewriteRows && rewriteRows >= ruleRows) return "rewrite";
+    if (ruleRows) return "filter";
+    return "";
+}
 function main() {
     var resource = typeof $resource !== "undefined" ? $resource : {};
     var type = (resource.type || "").toLowerCase();
@@ -1816,19 +2160,67 @@ function main() {
         var agent = params["user-agent"] || "Shadowrocket/3218 CFNetwork/3860.600.12 Darwin/25.5.0 iPhone18,1";
         $done({ retry: { user_agent: agent } });
     }
-    if (remote && buildNum() >= 921 && !inRetry && (params.UA === "1" || params["user-agent"])) { uaRetry(); return; }
+    var paramError = params.__error || "";
+    if (!paramError && params["user-agent"] && /[\x00-\x1f\x7f]/.test(params["user-agent"])) paramError = "自定义 User-Agent 不能包含换行或控制字符。";
+    if (!paramError && params.alpn && gate(712) && (type === "server" || type === "uri" || !type) && alpnValue(params.alpn) === null)
+        paramError = "ALPN 格式无效，请填写 h2、http/1.1 或有效的十六进制。";
+    if (!paramError && remote && buildNum() >= 921 && !inRetry && (params.UA === "1" || params["user-agent"])) { uaRetry(); return; }
     try {
+        if (paramError) {
+            notifyOnce(type === "filter" || type === "rewrite" ? "❌ 资源参数无效" : "❌ 节点导入失败", paramError, undefined, true);
+            flushNotify(params, resource, { title: "❌ 节点导入失败", count: "已导入 0 条", body: "" });
+            $done({ error: paramError });
+            return;
+        }
         if (!params.relay && !params.dst) {
             var prof = profileResources(content, params, resource);
             if (prof) { flushNotify(params, resource); $done(prof); return; }
         }
         var trimmed = content.trim();
-        if (/^https?:\/\/\S+$/.test(trimmed) && type === "server") {
+        if (/^shadowrocket:\/\/add\/sub:\/\//i.test(trimmed) && (type === "server" || !type)) {
+            var subUrl = trimmed.replace(/^shadowrocket:\/\/add\//i, "").split(/[?#]/)[0];
+            notifyOnce("ℹ️ 疑似节点订阅链接", "点按通知，在节点资源添加页确认订阅地址。",
+                addResourceUrl({ server_remote: [subUrl + ", opt-parser=true, tag=扫码订阅-" + Date.now()] }));
+            flushNotify(params, resource);
+            $done({ content: "" });
+            return;
+        }
+        if (/^https?:\/\/\S+$/.test(trimmed) && (type === "server" || !type)) {
+            var httpM = trimmed.match(/^https?:\/\/([^/?#\s]+)\/?(?:\?[^#\s]*)?(?:#[^\r\n]*)?$/i);
+            var authority = httpM ? httpM[1] : "";
+            var atIdx = authority.lastIndexOf("@");
+            var endpoint = authority.slice(atIdx + 1);
+            var hasPort = /:\d+$/.test(endpoint) || /^\[[0-9a-f:.]+\]:\d+$/i.test(endpoint);
+            if (atIdx >= 0 || hasPort) {
+                flushNotify(params, resource, { title: "✅ 节点导入成功", count: "已导入 1 条", body: params.cnt === "1" ? trimmed : "" });
+                $done({ content: trimmed, info: {} });
+                return;
+            }
             var url = addResourceUrl({ server_remote: [trimmed + ", opt-parser=true, tag=扫码订阅-" + Date.now()] });
             notifyOnce("ℹ️ 疑似节点订阅链接", "点按通知，在节点资源添加页确认订阅地址。", url);
             flushNotify(params, resource);
             $done({ content: "" });
             return;
+        }
+        /* wrong-field 判型：内容类型与添加分类不一致时引导重新添加 */
+        if (!params.relay && !params.dst && !params.type) {
+            var kind = detectContentKind(content);
+            var expected = type === "filter" ? "filter" : type === "rewrite" ? "rewrite" : "server";
+            var wrongKind = "";
+            if (kind === "module-rule") wrongKind = expected === "server" ? "rewrite" : "";
+            else if (kind && kind !== expected) wrongKind = kind;
+            if (wrongKind) {
+                var field = wrongKind === "filter" ? "filter_remote" : wrongKind === "rewrite" ? "rewrite_remote" : "server_remote";
+                var category = wrongKind === "filter" ? "分流" : wrongKind === "rewrite" ? "重写" : "节点";
+                var resW = {}; resW[field] = [(resource.link || "") + ", opt-parser=true, tag=重新添加的资源"];
+                notifyOnce(expected === "server" ? "⚠️ 节点未导入" : "⚠️ 资源添加类型有误",
+                    "检测为" + category + "资源。", addResourceUrl(resW));
+                notifyOnce(expected === "server" ? "⚠️ 节点未导入" : "⚠️ 资源添加类型有误",
+                    "点按通知，在正确的资源分类中添加。", addResourceUrl(resW));
+                flushNotify(params, resource);
+                $done({ content: "" });
+                return;
+            }
         }
         var loonImport = (resource.link || "").match(/(?:nsloon\.com\/openloon\/import|loon:\/\/import)\?(plugin|nodelist|rules|sub)=([^&]+)/);
         if (loonImport) {
@@ -1841,21 +2233,34 @@ function main() {
             return;
         }
         if (type === "filter" || type === "rewrite") {
-            var moduleLike = isModuleContent(content, params);
-            if (type === "filter" && moduleLike && params.dst !== "filter" && !params.relay) {
-                var res2 = { rewrite_remote: [(resource.link || "") + ", opt-parser=true, tag=重新添加的资源"] };
-                notifyOnce("⚠️ 资源添加类型有误", "检测为重写资源，点按通知按重写分类重新添加。", buildNum() && buildNum() < 670 ? undefined : addResourceUrl(res2));
-                flushNotify(params, resource);
-                $done({ content: "" });
-                return;
-            }
             if (!params.relay) {
                 var result = processRules2(content, params, resource, report);
-                if (result.error) { $done({ error: result.error }); return; }
-                report.failures.forEach(function (f) { notifyOnce("⚠️ 规则处理需检查", f.reason + "\n" + f.row); });
+                if (result.error) {
+                    notifyOnce("❌ 未导入" + (type === "filter" ? "分流" : "重写") + "规则", result.error, undefined, true);
+                    flushNotify(params, resource, { title: "❌ 未导入规则", count: "保留 0 条", body: "" });
+                    $done({ error: result.error });
+                    return;
+                }
+                if (report.urlRegexReject && !result.rows.length) {
+                    $done({ error: "拒绝正则请通过重写资源导入。" });
+                    return;
+                }
+                var kindLabel = type === "filter" ? "分流" : "重写";
+                report.failures.slice(0, 3).forEach(function (f) {
+                    notifyOnce(result.rows.length ? "⚠️ " + report.failures.length + " 条" + kindLabel + "规则未导入" : "❌ 未导入" + kindLabel + "规则",
+                        f.reason + " | 1 条\n① " + f.row, undefined, !result.rows.length);
+                });
                 report.warnings.forEach(function (w) { notifyOnce("⚠️ 规则处理需检查", w); });
-                var summary = { title: "✅ 规则导入成功", count: "保留 " + result.rows.length + " 条", body: result.rows.slice(0, 10).join("\n") };
+                var summary = {
+                    title: result.rows.length ? (report.failures.length ? "⚠️ 已导入 " + result.rows.length + " 条" + kindLabel + "规则" : "✅ " + kindLabel + "规则导入成功") : "❌ 未导入" + kindLabel + "规则",
+                    count: "保留 " + result.rows.length + " 条" + (report.failures.length ? " | 跳过 " + report.failures.length + " 条" : ""),
+                    body: params.cnt === "1" ? result.rows.slice(0, 10).join("\n") : ""
+                };
                 flushNotify(params, resource, summary);
+                if (!result.rows.length && report.failures.length) {
+                    $done({ error: "未能导入规则，共跳过 " + report.failures.length + " 条。请查看解析通知。" });
+                    return;
+                }
                 $done({ content: result.rows.join("\n") });
                 return;
             }
@@ -1864,17 +2269,31 @@ function main() {
         parseNodes.unsupported = [];
         parseNodes.lastInfo = undefined;
         var nodes = parseNodes(content, params, resource.tag || "");
+        if (params.__error) {
+            notifyOnce("❌ 节点导入失败", params.__error, undefined, true);
+            flushNotify(params, resource, { title: "❌ 节点导入失败", count: "已导入 0 条", body: "" });
+            $done({ error: params.__error });
+            return;
+        }
         if (!nodes.length) {
-            if (remote && buildNum() >= 921 && !inRetry && params.UA !== "0" && type === "server") { uaRetry(); return; }
-            (parseNodes.unsupported || []).slice(0, 3).forEach(function (row) {
-                notifyOnce("❌ 节点导入失败", "Quantumult X 版本暂未支持此协议\n" + row);
+            var skipped = (parseNodes.unsupported || []).length;
+            if (!skipped && parseNodes.rawCount > 0) {
+                flushNotify(params, resource, { title: "ℹ️ 筛选后无节点", count: "已导入 0 条", body: "请检查节点筛选参数。" });
+                $done({ content: "", info: {} });
+                return;
+            }
+            if (!skipped && remote && buildNum() >= 921 && !inRetry && params.UA !== "0" && (type === "server" || !type)) { uaRetry(); return; }
+            (parseNodes.unsupported || []).slice(0, 3).forEach(function (row, idx) {
+                notifyOnce("❌ 节点导入失败", row, undefined, true);
             });
-            flushNotify(params, resource);
-            $done({ error: "未能导入节点，共跳过 " + Math.max((parseNodes.unsupported || []).length, 1) + " 条。请查看解析通知。" });
+            flushNotify(params, resource, { title: "❌ 节点导入失败", count: "已导入 0 条" + (skipped ? " | 未导入 " + skipped + " 条" : ""), body: "" });
+            $done({ error: skipped ? "未能导入节点，共跳过 " + skipped + " 条。请查看解析通知。" : "资源中没有可导入的节点。" });
             return;
         }
         if ((parseNodes.unsupported || []).length) {
-            notifyOnce("⚠️ 节点处理需检查", "跳过不支持协议 " + parseNodes.unsupported.length + " 条");
+            (parseNodes.unsupported || []).slice(0, 3).forEach(function (row) {
+                notifyOnce("⚠️ 已导入 " + nodes.length + " 条节点", row);
+            });
         }
         if (params.relay) {
             var relayRows = nodes.map(function (line) {
@@ -1893,10 +2312,15 @@ function main() {
         if (params.info === "1" && info) {
             var gb = function (b) { return (b / 1073741824).toFixed(2) + " GB"; };
             var exp = info.expire_date ? (/^\d+$/.test(String(info.expire_date)) ? new Date(Number(info.expire_date) * 1000).toISOString().slice(0, 10) : info.expire_date) : "";
-            body = (body ? body + "\n" : "") + "流量 | 已用 " + gb(info.bytes_used || 0) + " / 总量 " + gb((info.bytes_used || 0) + (info.bytes_remaining || 0)) + " | 剩余 " + gb(info.bytes_remaining || 0) + (exp ? " | " + exp + " 到期" : "");
+            body = (body ? body + "\n" : "") + "流量 | 已用 " + (info.bytes_used / 1073741824).toFixed(2) + " / " + ((info.bytes_used + info.bytes_remaining) / 1073741824).toFixed(2) + " GB | 剩余 " + gb(info.bytes_remaining || 0) + (exp ? " | " + exp + " 到期" : "");
         }
-        flushNotify(params, resource, { title: "✅ 节点导入成功", count: "已导入 " + nodes.length + " 条", body: body });
-        var outResult = { content: params.b64 === "0" ? nodes.join("\n") : b64encode(nodes.join("\n")), info: info || {} };
+        var skippedCount = (parseNodes.unsupported || []).length;
+        flushNotify(params, resource, {
+            title: skippedCount ? "⚠️ 已导入 " + nodes.length + " 条节点" : "✅ 节点导入成功",
+            count: skippedCount ? "未导入 " + skippedCount + " 条" : "已导入 " + nodes.length + " 条",
+            body: body
+        });
+        var outResult = { content: b64encode(nodes.join("\n")), info: info || {} };
         $done(outResult);
     } catch (e) {
         $done({ error: "解析失败: " + (e && e.message ? e.message : e) });

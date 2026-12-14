@@ -1,4 +1,4 @@
-import Teek from "vitepress-theme-teek";
-import "vitepress-theme-teek/index.css";
+import DefaultTheme from "vitepress/theme";
+import "./style.css";
 
-export default Teek;
+export default DefaultTheme;

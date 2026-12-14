@@ -1,15 +1,25 @@
 {
-  "devDependencies": {
-    "vitepress": "^1.6.4"
-  },
   "name": "quantumultx-resource-parser",
   "private": true,
   "scripts": {
-    "docs:build": "node -e \"require('fs').copyFileSync('scripts/resource-parser.js','docs/public/resource-parser.js')\" && vitepress build docs",
-    "docs:dev": "vitepress dev docs",
-    "docs:preview": "vitepress preview docs",
+    "docs:build": "node -e \"require('fs').copyFileSync('scripts/resource-parser.js','public/resource-parser.js')\" && valaxy build --ssg",
+    "docs:dev": "valaxy",
+    "docs:preview": "vite preview",
     "test": "node --test tests/parser.test.js"
   },
   "type": "module",
-  "version": "0.1.0"
+  "version": "0.1.0",
+  "dependencies": {
+    "@iconify-json/ri": "^1.2.10",
+    "@unocss/reset": "^66.14.0",
+    "unocss": "^66.14.0",
+    "valaxy": "^0.25.9",
+    "valaxy-addon-algolia": "^0.2.0",
+    "valaxy-addon-components": "^0.1.0",
+    "valaxy-theme-press": "^0.25.9",
+    "vite": "^6.3.5",
+    "vitepress": "^1.1.4",
+    "vue": "^3.5.47",
+    "vue-i18n": "^11.5.0"
+  }
 }

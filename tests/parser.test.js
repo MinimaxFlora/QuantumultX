@@ -118,9 +118,9 @@ function runMine(content, opts = {}) {
     return { result, notes, decoded };
 }
 test("surge/loon/shadowrocket node lines", () => {
-    assert.match(runMine("HK = ss, hk.example.com, 8388, encrypt-method=aes-256-gcm, password=p, udp-relay=true").decoded, /shadowsocks=hk\.example\.com:8388.*udp-relay=true.*tag=HK/);
+    assert.match(runMine("HK = ss, hk.example.com, 8388, encrypt-method=aes-256-gcm, password=p, udp-relay=true").decoded, /shadowsocks= hk\.example\.com:8388.*udp-relay=true.*tag=HK/);
     assert.match(runMine('HK = Shadowsocks,hk.example.com,8388,aes-256-gcm,"p",udp=true').decoded, /tag=HK/);
-    assert.match(runMine("HK = ss, hk.example.com, 8388, password=p, method=aes-256-gcm, obfs=tls, obfs-host=cdn.example.com").decoded, /obfs=tls/);
+    assert.match(runMine("HK = ss, hk.example.com, 8388, encrypt-method=aes-256-gcm, password=p, obfs=tls, obfs-host=cdn.example.com").decoded, /obfs=tls/);
     assert.match(runMine("[Proxy]\nHK = ss, hk.example.com, 8388, encrypt-method=aes-256-gcm, password=p\n[Rule]\nFINAL,DIRECT").decoded, /tag=HK/);
 });
 test("sip008 and ssd with flow info", () => {
@@ -137,7 +137,7 @@ test("clash yaml anchors flow providers mieru", () => {
     assert.match(runMine("proxies:\n  - {name: HK, type: ss, server: hk.example.com, port: 8388, cipher: aes-256-gcm, password: p}").decoded, /tag=HK/);
     const prov = runMine("proxy-providers:\n  s:\n    type: http\n    url: https://e.com/sub\nproxies:\n  - name: HK\n    type: ss\n    server: hk.example.com\n    port: 8388\n    cipher: aes-256-gcm\n    password: p");
     assert.match(prov.decoded, /tag=HK/);
-    assert.ok(prov.notes.some((n) => n.b.includes("provider")));
+    assert.ok(prov.notes.some((n) => n.b.includes("Clash HTTP 子订阅")));
     assert.match(runMine("proxies:\n  - name: MI\n    type: mieru\n    server: mi.example.com\n    port: 8964\n    username: u\n    password: p").decoded, /^mieru=mi\.example\.com:8964/);
 });
 test("mieru uri and unsupported protocols retry", () => {
@@ -348,4 +348,33 @@ test("single-item recognition", () => {
     const subLink = runMine("https://example.com/subscribe?token=abc");
     assert.strictEqual(subLink.result.content, "");
     assert.ok(subLink.notes[0].o["open-url"].includes("add-resource"));
+});
+
+test("verbatim quirks: spacing, HONGKONG emoji, panel text, unknown build", () => {
+    // SIP008 / Surge named lines keep the reference "type= host" spacing.
+    const sip = JSON.stringify({ version: 1, servers: [{ remarks: "HK", server: "hk.example.com", server_port: 8388, password: "p", method: "aes-256-gcm" }] });
+    assert.match(runMine(sip).decoded, /^shadowsocks= hk\.example\.com:8388/);
+    // Loon plugin hostname keeps "hostname = x" spacing; %APPEND% normalizes.
+    const loon = runMine("[Rewrite]\n^https://e\\.com/ad reject-200\n[Mitm]\nhostname = e.com", { type: "rewrite" });
+    assert.match(loon.result.content, /hostname = e\.com/);
+    const append = runMine("#!name=T\n[Mitm]\nhostname = %APPEND% e.com", { type: "rewrite" });
+    assert.match(append.result.content, /hostname=e\.com/);
+    // Emoji substring priority: HONGKONG matches NG (Nigeria) before HK.
+    const hk = "ss://" + Buffer.from("aes-256-gcm:p").toString("base64") + "@hk.example.com:8388#HONGKONG 01";
+    assert.match(runMine(hk, { link: "https://e.com/s#emoji=1" }).decoded, /🇳🇬/);
+    // Failure notification grouping with circled numbering.
+    const bad = runMine("ss://bad@hk.example.com:8388#HK\n" + ss);
+    assert.ok(bad.notes.some((n) => /1️⃣ Shadowsocks ×1/.test(n.b) && n.b.includes("①")));
+    // Unknown build: >= gates off, < node gates pass, HY2 blocked.
+    const noBuild = { version: "1.5.0" };
+    assert.match(runMine("vless://11111111-2222-3333-4444-555555555555@us.example.com:443?security=tls&type=tcp&sni=us.example.com#US", noBuild).decoded, /^vless=/);
+    assert.ok(runMine("hysteria2://secret@hy.example.com:443?sni=hy.example.com#HY", noBuild).result.error);
+    // Panel schema text and UA value round-trip.
+    const sandbox = { console, atob, btoa, $resource: { type: "server" }, $environment: { version: "1.5.0 build970" } };
+    sandbox.globalThis = sandbox; vm.createContext(sandbox);
+    vm.runInContext(fs.readFileSync(parserPath, "utf8"), sandbox);
+    const items = sandbox.$parser.hashSchema().sections.flatMap(g => g.items);
+    assert.strictEqual(items.find(i => i.key === "in").label, "保留节点");
+    const ui = sandbox.$parser.hashToUI("UA=1");
+    assert.strictEqual(ui.sections[0].items[0].value, "UA=1");
 });

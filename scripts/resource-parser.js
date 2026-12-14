@@ -161,19 +161,39 @@ function buildNum() {
     return Number(String($environment.version || "").split("build")[1]);
 }
 function gate(min) { return buildNum() >= min; }
+/* Quantumult X 的 JavaScriptCore 没有 atob/btoa，Base64 必须纯 JS 实现 */
+var B64_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 function b64decode(s) {
     s = String(s).replace(/-/g, "+").replace(/_/g, "/").replace(/\s/g, "");
     while (s.length % 4) s += "=";
-    if (typeof atob === "function") {
-        var bin = atob(s), bytes = [];
-        for (var i = 0; i < bin.length; i++) bytes.push(bin.charCodeAt(i));
-        return decodeURIComponent(bytes.map(function (b) { return "%" + ("0" + b.toString(16)).slice(-2); }).join(""));
+    var bytes = [];
+    for (var i = 0; i < s.length; i += 4) {
+        var a = B64_CHARS.indexOf(s[i]), b = B64_CHARS.indexOf(s[i + 1]);
+        var c = s[i + 2] === "=" ? -1 : B64_CHARS.indexOf(s[i + 2]);
+        var d = s[i + 3] === "=" ? -1 : B64_CHARS.indexOf(s[i + 3]);
+        if (a < 0 || b < 0 || (s[i + 2] !== "=" && c < 0) || (s[i + 3] !== "=" && d < 0)) throw new Error("invalid base64");
+        bytes.push((a << 2) | (b >> 4));
+        if (c >= 0) bytes.push(((b & 15) << 4) | (c >> 2));
+        if (d >= 0) bytes.push(((c & 3) << 6) | d);
     }
-    return Buffer.from(s, "base64").toString("utf8");
+    try {
+        return decodeURIComponent(bytes.map(function (x) { return "%" + ("0" + x.toString(16)).slice(-2); }).join(""));
+    } catch (e) {
+        return bytes.map(function (x) { return String.fromCharCode(x); }).join("");
+    }
 }
 function b64encode(s) {
-    if (typeof btoa === "function") return btoa(unescape(encodeURIComponent(s)));
-    return Buffer.from(s, "utf8").toString("base64");
+    var utf8 = unescape(encodeURIComponent(String(s))), out = "";
+    for (var i = 0; i < utf8.length; i += 3) {
+        var a = utf8.charCodeAt(i);
+        var b = i + 1 < utf8.length ? utf8.charCodeAt(i + 1) : -1;
+        var c = i + 2 < utf8.length ? utf8.charCodeAt(i + 2) : -1;
+        out += B64_CHARS[a >> 2];
+        out += B64_CHARS[((a & 3) << 4) | (b < 0 ? 0 : b >> 4)];
+        out += b < 0 ? "=" : B64_CHARS[((b & 15) << 2) | (c < 0 ? 0 : c >> 6)];
+        out += c < 0 ? "=" : B64_CHARS[c & 63];
+    }
+    return out;
 }
 function safeDecode(s) { try { return decodeURIComponent(s); } catch (e) { return s; } }
 
@@ -1446,7 +1466,7 @@ function parseNodes(content, params, resourceTag) {
             if (!/(?:^|,)\s*tag=/.test(row)) { parseNodes.unrecognized = true; return; }
             if (/^(http|socks5)\s*=/.test(row) && !/udp-relay\s*=/.test(row))
                 row = row.replace(/,\s*tag=/, ", udp-relay=false, tag=");
-            keep(row, row);
+            keep(normalizeQXLine(row), row);
             return;
         }
         var scheme = (row.match(/^([a-z0-9+.-]+):\/\//i) || [])[1];
@@ -1854,6 +1874,12 @@ function flattenClashNode(n) {
 }
 
 /* ---- Surge / Loon / Shadowrocket 节点行与完整配置 ---- */
+function normalizeQXLine(row) {
+    var parts = splitCSVRespectQuotes(row), tagIdx = -1;
+    parts.forEach(function (p, i) { if (/^tag=/.test(p)) tagIdx = i; });
+    if (tagIdx >= 0 && tagIdx !== parts.length - 1) parts.push(parts.splice(tagIdx, 1)[0]);
+    return parts.join(", ").replace(/method=chacha20-poly1305(?=,)/, "method=chacha20-ietf-poly1305");
+}
 function splitCSVRespectQuotes(s) {
     var parts = [], quote = "", cur = "";
     for (var i = 0; i < s.length; i++) {

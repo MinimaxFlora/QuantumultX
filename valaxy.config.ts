@@ -5,6 +5,7 @@ import { addonComponents } from 'valaxy-addon-components'
 
 export default defineValaxyConfig<PressTheme.Config>({
   siteConfig: {
+    lang: 'zh-CN',
     title: 'QuantumultX 资源解析器',
     url: 'https://qx.tatalvpai.vip',
     description: '将其它格式的服务器订阅、分流规则、重写规则解析为 Quantumult X 格式',

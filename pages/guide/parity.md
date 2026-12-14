@@ -5,7 +5,6 @@ categories:
 top: 30
 ---
 
-# 功能对照清单
 
 参考：KOP-XIAO/QuantumultX `Scripts/resource-parser.js`（Shawn，7869 行 / 378,368 字节，2026-12-10 版，无开源许可证声明）。
 本项目为独立实现（3095 行），保留归属致谢，不复制参考代码文本；行为逐字对齐（含参考自身怪癖）。

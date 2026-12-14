@@ -104,7 +104,7 @@ test("reference comparison: core node fields", (t) => {
 function runMine(content, opts = {}) {
     let result = null; const notes = [];
     const sandbox = {
-        console, atob, btoa,
+        console,
         $resource: { type: opts.type || "server", link: opts.link || "https://example.com/sub", content, tag: opts.tag ?? "test", info: opts.info, user_agent: opts.ua || "" },
         $environment: { version: opts.version || "1.5.0 build970" },
         $notify: (t, s, b, o) => notes.push({ t, s, b, o }),
@@ -377,4 +377,19 @@ test("verbatim quirks: spacing, HONGKONG emoji, panel text, unknown build", () =
     assert.strictEqual(items.find(i => i.key === "in").label, "保留节点");
     const ui = sandbox.$parser.hashToUI("UA=1");
     assert.strictEqual(ui.sections[0].items[0].value, "UA=1");
+});
+
+test("qx native base64 subscription without atob/btoa (JavaScriptCore)", () => {
+    const rows = [
+        "anytls=hk.example.com:443,password=pw,udp-relay=true,tag=香港 01,over-tls=true,tls-verification=false,tls-host=hk.example.com",
+        "vmess=jp.example.com:443,method=chacha20-poly1305,password=11111111-2222-3333-4444-555555555555,obfs=wss,obfs-uri=/ws,obfs-host=jp.example.com,fast-open=false,udp-relay=true,tag=日本 01"
+    ];
+    const sub = Buffer.from(rows.join("\n"), "utf8").toString("base64");
+    const r = runMine(sub, { info: "upload=1; download=2; total=100; expire=1827940400" });
+    assert.strictEqual(typeof r.result.content, "string");
+    assert.deepStrictEqual(r.decoded.split("\n"), [
+        "anytls=hk.example.com:443, password=pw, udp-relay=true, over-tls=true, tls-verification=false, tls-host=hk.example.com, tag=香港 01",
+        "vmess=jp.example.com:443, method=chacha20-ietf-poly1305, password=11111111-2222-3333-4444-555555555555, obfs=wss, obfs-uri=/ws, obfs-host=jp.example.com, fast-open=false, udp-relay=true, tag=日本 01"
+    ]);
+    assert.strictEqual(parser.b64decode(parser.b64encode("香港🇭🇰 test")), "香港🇭🇰 test");
 });

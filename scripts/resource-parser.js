@@ -1,11 +1,12 @@
 /**
- * Quantumult X 资源解析器（MinimaxFlora 版）
+ * Quantumult X 资源解析器（MinimaxFlora 版） ⟦2026-12-15⟧
  * 功能对标 KOP-XIAO/QuantumultX 的 resource-parser.js，独立实现。
  * 参考与致谢：Shawn (KOP-XIAO) 及原项目致谢名单。
  * 用法：在 Quantumult X 配置 [general] 加入
  * resource_parser_url = https://qx.tatalvpai.vip/resource-parser.js
  * 参数写在订阅链接 # 后，& 连接，如 #emoji=1&tfo=1&in=香港+台湾
  */
+// ==== Parser Helper UI by Quantumult-X (918+) ====
 var $parser = $parser || {};
 /* Parser Helper 协议要求三个函数自包含：Quantumult X 会单独抽取函数执行，
    不能依赖外部作用域的变量或函数（否则真机报 Result type error）。
@@ -17,7 +18,652 @@ function parserResourceType() {
     if (t === "filter") return "filter";
     return "rewrite";
 }
-var PANEL_TEXT={"server": {"in": {"label": "保留节点", "description": "用 in 按节点名匹配，命中任一标签即可保留。同一标签内用 . 连接时须同时命中，字面点写作 \\.", "placeholder": "香港.IPLC"}, "out": {"label": "排除节点", "description": "用 out 按节点名排除，关键词写法同 in。", "placeholder": "BGP.试用"}, "regex": {"label": "正则保留", "description": "用 regex 匹配整条配置，保留命中的节点。", "placeholder": "香港|IPLC"}, "regout": {"label": "正则排除", "description": "用 regout 匹配整条配置，排除命中的节点。", "placeholder": "试用|到期"}, "rename": {"label": "节点改名", "description": "用 rename 改名，填 旧名@新名、前缀@ 或 @后缀。多项用 + 连接，末尾加 ☠️ 可删除片段。", "placeholder": "香港@HK+@[1X]"}, "rrname": {"label": "前置改名", "description": "用 rrname 先于正则替换和节点改名执行，写法同 rename。", "placeholder": "香港@HK"}, "emoji": {"label": "地区旗帜", "description": "用 emoji 添加、移除或沿用节点名中的旗帜。", "options": [{"label": "沿用旗帜", "value": ""}, {"label": "🇭🇰 添加旗帜", "value": "1"}, {"label": "添加旗帜（国行）", "value": "2"}, {"label": "移除旗帜", "value": "-1"}]}, "ptn": {"label": "字母样式", "description": "用 ptn 调整节点名中的英文字母。", "options": [{"label": "原样", "value": ""}, {"label": "🅰🅱 实心方块", "value": "1"}, {"label": "🄰🄱 描边方块", "value": "2"}, {"label": "𝐀𝐁 加粗", "value": "3"}, {"label": "𝗮𝗯 加粗小写", "value": "4"}, {"label": "𝔸𝔹 双线", "value": "5"}, {"label": "𝕒𝕓 双线小写", "value": "6"}, {"label": "ᵃᵇ 小写上标", "value": "7"}, {"label": "ᴬᴮ 大写上标", "value": "8"}]}, "npt": {"label": "数字样式", "description": "用 npt 调整节点名中的数字。", "options": [{"label": "原样", "value": ""}, {"label": "①②③ 圈号", "value": "1"}, {"label": "❶❷❸ 实心圈号", "value": "2"}, {"label": "⓵⓶⓷ 双圈", "value": "3"}, {"label": "𝟙𝟚𝟛 双线", "value": "4"}, {"label": "¹²³ 上标", "value": "5"}, {"label": "₁₂₃ 下标", "value": "6"}, {"label": "𝟏𝟐𝟑 粗体", "value": "7"}, {"label": "𝟷𝟸𝟹 等宽", "value": "8"}]}, "sort": {"label": "节点排序", "description": "用 sort 在改名与旗帜处理后排序。1 正序，-1 逆序，x 随机，0 沿用原序。用 > 或 < 连接关键词或正则，按整条配置分组。", "placeholder": "🇭🇰>🇯🇵>🇺🇸"}, "udp": {"label": "UDP 中继", "description": "用 udp 为支持的协议设置 UDP 中继，留空沿用来源。", "options": [{"label": "沿用来源", "value": ""}, {"label": "强制开启", "value": "1"}, {"label": "强制关闭", "value": "-1"}]}, "tfo": {"label": "TCP Fast Open", "description": "用 tfo 为支持的协议设置 TCP Fast Open，留空沿用来源。", "options": [{"label": "沿用来源", "value": ""}, {"label": "强制开启", "value": "1"}, {"label": "强制关闭", "value": "-1"}]}, "uot": {"label": "UDP over TCP", "description": "用 uot 为 SS/SSR 节点启用 UDP over TCP（build 665+）。", "onValue": "1", "offValue": ""}, "aead": {"label": "VMess AEAD", "description": "用 aead 调整 VMess AEAD，留空沿用来源。", "options": [{"label": "沿用来源", "value": ""}, {"label": "强制开启", "value": "1"}, {"label": "强制关闭", "value": "-1"}]}, "cert": {"label": "证书校验", "description": "cert 填 1 开启，-1 关闭。build 938+ 可填独立于握手 SNI 的校验域名。", "placeholder": "1 / -1 / cert.example.com"}, "host": {"label": "主机名", "description": "用 host 替换 TLS 或混淆主机名。协议支持时，末尾加 ☠️ 可补写缺失字段。", "placeholder": "cdn.example.com"}, "alpn": {"label": "TLS ALPN", "description": "alpn 用于标准 TLS（含 WSS），可填 h2、http/1.1 或有效十六进制。", "placeholder": "h2"}, "checkurl": {"label": "测速地址", "description": "checkurl 填完整测速 URL，可含查询参数。", "placeholder": "https://example.com/ping", "keyboard": "url"}, "ntf": {"label": "解析通知", "description": "用 ntf 设置解析通知。正常导入及筛选无匹配项时默认静默。", "options": [{"label": "异常提醒（默认）", "value": ""}, {"label": "仅关键提醒", "value": "0"}, {"label": "显示汇总", "value": "1"}]}, "cnt": {"label": "节点明细", "description": "用 cnt 列出保留节点的完整配置，优先于解析通知设置。", "onValue": "1", "offValue": ""}, "info": {"label": "订阅流量", "description": "用 info 显示有效流量数据，可并入解析通知。", "onValue": "1", "offValue": ""}, "flow": {"label": "手填流量", "description": "flow 可只填到期日，或填写 到期日:总量:已用量。用 info 查看摘要，流量单位为 GB。", "placeholder": "2027-06-30:1000:54"}, "UA": {"label": "UA 替换", "description": "默认先用 Quantumult X。节点订阅无法导入且符合条件时自动换 UA 重取一次。build 921+ 的远程 HTTP(S) 资源可用所选 UA 重取一次。Shadowrocket 对应 UA=1，自定义使用 user-agent。", "options": [{"label": "自动重试（默认）", "value": ""}, {"label": "Shadowrocket", "value": "UA=1"}, {"label": "Surge iOS", "value": "user-agent=Surge%20iOS%2F3618"}, {"label": "Stash", "value": "user-agent=Stash"}, {"label": "Loon iOS", "value": "user-agent=Loon%2F991%20CFNetwork%2F3896.100.1.1.1%20Darwin%2F27.0.0"}, {"label": "Mihomo（Clash.Meta）", "value": "user-agent=clash.meta"}, {"label": "Clash Verge Rev", "value": "user-agent=clash-verge%2Fv2.5.10"}]}, "type": {"label": "来源格式", "description": "用 type 手动指定来源格式，默认自动识别。", "options": [{"label": "自动识别", "value": ""}, {"label": "节点订阅", "value": "nodes"}, {"label": "节点列表", "value": "list"}, {"label": "Clash", "value": "clash"}]}, "replace": {"label": "正则替换", "description": "用 replace 对整条节点配置做正则替换。填写 正则@替换文本。多项用 + 连接。正则中的 @ 写作 %40，替换文本中的 + 写作 %2B。", "placeholder": "Example@Sample"}}, "filter": {"in": {"label": "保留规则", "description": "用 in 保留正文命中任一关键词的规则。", "placeholder": "weibo"}, "out": {"label": "排除规则", "description": "用 out 排除正文命中任一关键词的规则。", "placeholder": "ad.example.com"}, "hide": {"label": "筛除处理", "description": "同时使用 in 和 out 时，hide=0 仅将 out 命中的规则保留为禁用。正则筛除直接移除。", "options": [{"label": "移除（默认）", "value": "1"}, {"label": "保留为禁用", "value": "0"}]}, "regex": {"label": "正则保留", "description": "用 regex 匹配规则正文，保留命中的条目。", "placeholder": "weibo|bilibili"}, "regout": {"label": "正则排除", "description": "用 regout 匹配规则正文，排除命中的条目。", "placeholder": "ad|tracking"}, "policy": {"label": "统一策略", "description": "用 policy 统一策略。留空沿用原策略，来源无策略时用 Shawn。", "placeholder": "Proxy"}, "pset": {"label": "策略映射", "description": "pset 在 policy 之后生效。填 正则@策略，多项用 + 连接。正则中的 @ 写作 %40，策略名中的 + 写作 %2B。", "placeholder": "weibo@Proxy"}, "fcr": {"label": "接口模式", "description": "用 fcr 设置分流规则的网络接口模式。", "options": [{"label": "沿用来源", "value": ""}, {"label": "强制蜂窝数据", "value": "1"}, {"label": "混合接口", "value": "2"}, {"label": "负载均衡", "value": "3"}]}, "via": {"label": "指定接口", "description": "用 via 指定分流规则的接口名，填 0 使用 %TUN%。", "placeholder": "0"}, "relay": {"label": "代理链", "description": "用 relay 将节点订阅转成分流规则。填中转策略或节点名。以分流资源添加订阅，并关闭该引用的「策略偏好」。", "placeholder": "中转策略组或节点名"}, "ntf": {"label": "解析通知", "description": "用 ntf 设置解析通知。正常导入及筛选无匹配项时默认静默。", "options": [{"label": "异常提醒（默认）", "value": ""}, {"label": "仅关键提醒", "value": "0"}, {"label": "显示汇总", "value": "1"}]}, "cnt": {"label": "规则预览", "description": "用 cnt 查看最多 10 条输出规则的位置和类型，优先于解析通知设置。", "onValue": "1", "offValue": ""}, "type": {"label": "来源格式", "description": "用 type 手动指定来源格式，默认自动识别。", "options": [{"label": "自动识别", "value": ""}, {"label": "分流规则", "value": "rule"}, {"label": "域名集合", "value": "domain-set"}]}, "dst": {"label": "转换目标", "description": "用 dst 指定转换目标，默认将 Surge 模块转为重写，规则集转为分流。", "options": [{"label": "自动转换", "value": ""}, {"label": "重写", "value": "rewrite"}, {"label": "分流", "value": "filter"}]}, "replace": {"label": "正则替换", "description": "用 replace 对规则正文做正则替换，保留行首说明。填写 正则@替换文本。多项用 + 连接。正则中的 @ 写作 %40，替换文本中的 + 写作 %2B。", "placeholder": "example@sample"}, "UA": {"label": "UA 替换", "description": "build 921+ 的远程 HTTP(S) 资源可用所选 UA 重取一次。Shadowrocket 对应 UA=1，自定义使用 user-agent。", "options": [{"label": "Quantumult X 默认", "value": ""}, {"label": "Shadowrocket", "value": "UA=1"}, {"label": "Surge iOS", "value": "user-agent=Surge%20iOS%2F3618"}, {"label": "Stash", "value": "user-agent=Stash"}, {"label": "Loon iOS", "value": "user-agent=Loon%2F991%20CFNetwork%2F3896.100.1.1.1%20Darwin%2F27.0.0"}, {"label": "Mihomo（Clash.Meta）", "value": "user-agent=clash.meta"}, {"label": "Clash Verge Rev", "value": "user-agent=clash-verge%2Fv2.5.10"}]}}, "rewrite": {"in": {"label": "保留规则", "description": "用 in 保留正文命中任一关键词的规则。", "placeholder": "weibo"}, "out": {"label": "排除规则", "description": "用 out 排除正文命中任一关键词的规则。", "placeholder": "ad.example.com"}, "hide": {"label": "筛除处理", "description": "hide=0 将关键词筛除的规则保留为禁用。正则筛除直接移除。", "options": [{"label": "移除（默认）", "value": "1"}, {"label": "保留为禁用", "value": "0"}]}, "regex": {"label": "正则保留", "description": "用 regex 匹配规则正文和主机名，保留命中的条目。", "placeholder": "weibo|bilibili"}, "regout": {"label": "正则排除", "description": "用 regout 匹配规则正文和主机名，排除命中的条目。", "placeholder": "ad|tracking"}, "inhn": {"label": "保留主机名", "description": "用 inhn 保留 hostname 列表中命中任一关键词的主机名。", "placeholder": "api.example.com"}, "outhn": {"label": "排除主机名", "description": "用 outhn 排除 hostname 列表中命中任一关键词的主机名。", "placeholder": "ad.example.com"}, "replace": {"label": "正则替换", "description": "用 replace 对规则正文和合并后的主机名做正则替换。填写 正则@替换文本。多项用 + 连接。正则中的 @ 写作 %40，替换文本中的 + 写作 %2B。", "placeholder": "example@sample"}, "cdn": {"label": "链接转 CDN", "description": "用 cdn 将重写规则中的 GitHub Raw 链接改为 jsDelivr 链接。", "onValue": "1", "offValue": ""}, "ntf": {"label": "解析通知", "description": "用 ntf 设置解析通知。正常导入及筛选无匹配项时默认静默。", "options": [{"label": "异常提醒（默认）", "value": ""}, {"label": "仅关键提醒", "value": "0"}, {"label": "显示汇总", "value": "1"}]}, "cnt": {"label": "规则预览", "description": "用 cnt 查看最多 10 条输出规则的位置和类型，优先于解析通知设置。", "onValue": "1", "offValue": ""}, "type": {"label": "来源格式", "description": "用 type 手动指定来源格式，默认自动识别。", "options": [{"label": "自动识别", "value": ""}, {"label": "Surge 模块", "value": "module"}]}, "dst": {"label": "转换目标", "description": "用 dst 指定转换目标，默认将 Surge 模块转为重写，规则集转为分流。", "options": [{"label": "自动转换", "value": ""}, {"label": "重写", "value": "rewrite"}, {"label": "分流", "value": "filter"}]}, "UA": {"label": "UA 替换", "description": "build 921+ 的远程 HTTP(S) 资源可用所选 UA 重取一次。Shadowrocket 对应 UA=1，自定义使用 user-agent。", "options": [{"label": "Quantumult X 默认", "value": ""}, {"label": "Shadowrocket", "value": "UA=1"}, {"label": "Surge iOS", "value": "user-agent=Surge%20iOS%2F3618"}, {"label": "Stash", "value": "user-agent=Stash"}, {"label": "Loon iOS", "value": "user-agent=Loon%2F991%20CFNetwork%2F3896.100.1.1.1%20Darwin%2F27.0.0"}, {"label": "Mihomo（Clash.Meta）", "value": "user-agent=clash.meta"}, {"label": "Clash Verge Rev", "value": "user-agent=clash-verge%2Fv2.5.10"}]}}};
+  var PANEL_TEXT = {
+    "server": {
+      "in": {
+        "label": "保留节点",
+        "description": "用 in 按节点名匹配，命中任一标签即可保留。同一标签内用 . 连接时须同时命中，字面点写作 \\.",
+        "placeholder": "香港.IPLC"
+      },
+      "out": {
+        "label": "排除节点",
+        "description": "用 out 按节点名排除，关键词写法同 in。",
+        "placeholder": "BGP.试用"
+      },
+      "regex": {
+        "label": "正则保留",
+        "description": "用 regex 匹配整条配置，保留命中的节点。",
+        "placeholder": "香港|IPLC"
+      },
+      "regout": {
+        "label": "正则排除",
+        "description": "用 regout 匹配整条配置，排除命中的节点。",
+        "placeholder": "试用|到期"
+      },
+      "rename": {
+        "label": "节点改名",
+        "description": "用 rename 改名，填 旧名@新名、前缀@ 或 @后缀。多项用 + 连接，末尾加 ☠️ 可删除片段。",
+        "placeholder": "香港@HK+@[1X]"
+      },
+      "rrname": {
+        "label": "前置改名",
+        "description": "用 rrname 先于正则替换和节点改名执行，写法同 rename。",
+        "placeholder": "香港@HK"
+      },
+      "emoji": {
+        "label": "地区旗帜",
+        "description": "用 emoji 添加、移除或沿用节点名中的旗帜。",
+        "options": [
+          {
+            "label": "沿用旗帜",
+            "value": ""
+          },
+          {
+            "label": "🇭🇰 添加旗帜",
+            "value": "1"
+          },
+          {
+            "label": "添加旗帜（国行）",
+            "value": "2"
+          },
+          {
+            "label": "移除旗帜",
+            "value": "-1"
+          }
+        ]
+      },
+      "ptn": {
+        "label": "字母样式",
+        "description": "用 ptn 调整节点名中的英文字母。",
+        "options": [
+          {
+            "label": "原样",
+            "value": ""
+          },
+          {
+            "label": "🅰🅱 实心方块",
+            "value": "1"
+          },
+          {
+            "label": "🄰🄱 描边方块",
+            "value": "2"
+          },
+          {
+            "label": "𝐀𝐁 加粗",
+            "value": "3"
+          },
+          {
+            "label": "𝗮𝗯 加粗小写",
+            "value": "4"
+          },
+          {
+            "label": "𝔸𝔹 双线",
+            "value": "5"
+          },
+          {
+            "label": "𝕒𝕓 双线小写",
+            "value": "6"
+          },
+          {
+            "label": "ᵃᵇ 小写上标",
+            "value": "7"
+          },
+          {
+            "label": "ᴬᴮ 大写上标",
+            "value": "8"
+          }
+        ]
+      },
+      "npt": {
+        "label": "数字样式",
+        "description": "用 npt 调整节点名中的数字。",
+        "options": [
+          {
+            "label": "原样",
+            "value": ""
+          },
+          {
+            "label": "①②③ 圈号",
+            "value": "1"
+          },
+          {
+            "label": "❶❷❸ 实心圈号",
+            "value": "2"
+          },
+          {
+            "label": "⓵⓶⓷ 双圈",
+            "value": "3"
+          },
+          {
+            "label": "𝟙𝟚𝟛 双线",
+            "value": "4"
+          },
+          {
+            "label": "¹²³ 上标",
+            "value": "5"
+          },
+          {
+            "label": "₁₂₃ 下标",
+            "value": "6"
+          },
+          {
+            "label": "𝟏𝟐𝟑 粗体",
+            "value": "7"
+          },
+          {
+            "label": "𝟷𝟸𝟹 等宽",
+            "value": "8"
+          }
+        ]
+      },
+      "sort": {
+        "label": "节点排序",
+        "description": "用 sort 在改名与旗帜处理后排序。1 正序，-1 逆序，x 随机，0 沿用原序。用 > 或 < 连接关键词或正则，按整条配置分组。",
+        "placeholder": "🇭🇰>🇯🇵>🇺🇸"
+      },
+      "udp": {
+        "label": "UDP 中继",
+        "description": "用 udp 为支持的协议设置 UDP 中继，留空沿用来源。",
+        "options": [
+          {
+            "label": "沿用来源",
+            "value": ""
+          },
+          {
+            "label": "强制开启",
+            "value": "1"
+          },
+          {
+            "label": "强制关闭",
+            "value": "-1"
+          }
+        ]
+      },
+      "tfo": {
+        "label": "TCP Fast Open",
+        "description": "用 tfo 为支持的协议设置 TCP Fast Open，留空沿用来源。",
+        "options": [
+          {
+            "label": "沿用来源",
+            "value": ""
+          },
+          {
+            "label": "强制开启",
+            "value": "1"
+          },
+          {
+            "label": "强制关闭",
+            "value": "-1"
+          }
+        ]
+      },
+      "uot": {
+        "label": "UDP over TCP",
+        "description": "用 uot 为 SS/SSR 节点启用 UDP over TCP（build 665+）。",
+        "onValue": "1",
+        "offValue": ""
+      },
+      "aead": {
+        "label": "VMess AEAD",
+        "description": "用 aead 调整 VMess AEAD，留空沿用来源。",
+        "options": [
+          {
+            "label": "沿用来源",
+            "value": ""
+          },
+          {
+            "label": "强制开启",
+            "value": "1"
+          },
+          {
+            "label": "强制关闭",
+            "value": "-1"
+          }
+        ]
+      },
+      "cert": {
+        "label": "证书校验",
+        "description": "cert 填 1 开启，-1 关闭。build 938+ 可填独立于握手 SNI 的校验域名。",
+        "placeholder": "1 / -1 / cert.example.com"
+      },
+      "host": {
+        "label": "主机名",
+        "description": "用 host 替换 TLS 或混淆主机名。协议支持时，末尾加 ☠️ 可补写缺失字段。",
+        "placeholder": "cdn.example.com"
+      },
+      "alpn": {
+        "label": "TLS ALPN",
+        "description": "alpn 用于标准 TLS（含 WSS），可填 h2、http/1.1 或有效十六进制。",
+        "placeholder": "h2"
+      },
+      "checkurl": {
+        "label": "测速地址",
+        "description": "checkurl 填完整测速 URL，可含查询参数。",
+        "placeholder": "https://example.com/ping",
+        "keyboard": "url"
+      },
+      "ntf": {
+        "label": "解析通知",
+        "description": "用 ntf 设置解析通知。正常导入及筛选无匹配项时默认静默。",
+        "options": [
+          {
+            "label": "异常提醒（默认）",
+            "value": ""
+          },
+          {
+            "label": "仅关键提醒",
+            "value": "0"
+          },
+          {
+            "label": "显示汇总",
+            "value": "1"
+          }
+        ]
+      },
+      "cnt": {
+        "label": "节点明细",
+        "description": "用 cnt 列出保留节点的完整配置，优先于解析通知设置。",
+        "onValue": "1",
+        "offValue": ""
+      },
+      "info": {
+        "label": "订阅流量",
+        "description": "用 info 显示有效流量数据，可并入解析通知。",
+        "onValue": "1",
+        "offValue": ""
+      },
+      "flow": {
+        "label": "手填流量",
+        "description": "flow 可只填到期日，或填写 到期日:总量:已用量。用 info 查看摘要，流量单位为 GB。",
+        "placeholder": "2027-06-30:1000:54"
+      },
+      "UA": {
+        "label": "UA 替换",
+        "description": "默认先用 Quantumult X。节点订阅无法导入且符合条件时自动换 UA 重取一次。build 921+ 的远程 HTTP(S) 资源可用所选 UA 重取一次。Shadowrocket 对应 UA=1，自定义使用 user-agent。",
+        "options": [
+          {
+            "label": "自动重试（默认）",
+            "value": ""
+          },
+          {
+            "label": "Shadowrocket",
+            "value": "UA=1"
+          },
+          {
+            "label": "Surge iOS",
+            "value": "user-agent=Surge%20iOS%2F3618"
+          },
+          {
+            "label": "Stash",
+            "value": "user-agent=Stash"
+          },
+          {
+            "label": "Loon iOS",
+            "value": "user-agent=Loon%2F991%20CFNetwork%2F3896.100.1.1.1%20Darwin%2F27.0.0"
+          },
+          {
+            "label": "Mihomo（Clash.Meta）",
+            "value": "user-agent=clash.meta"
+          },
+          {
+            "label": "Clash Verge Rev",
+            "value": "user-agent=clash-verge%2Fv2.5.10"
+          }
+        ]
+      },
+      "type": {
+        "label": "来源格式",
+        "description": "用 type 手动指定来源格式，默认自动识别。",
+        "options": [
+          {
+            "label": "自动识别",
+            "value": ""
+          },
+          {
+            "label": "节点订阅",
+            "value": "nodes"
+          },
+          {
+            "label": "节点列表",
+            "value": "list"
+          },
+          {
+            "label": "Clash",
+            "value": "clash"
+          }
+        ]
+      },
+      "replace": {
+        "label": "正则替换",
+        "description": "用 replace 对整条节点配置做正则替换。填写 正则@替换文本。多项用 + 连接。正则中的 @ 写作 %40，替换文本中的 + 写作 %2B。",
+        "placeholder": "Example@Sample"
+      }
+    },
+    "filter": {
+      "in": {
+        "label": "保留规则",
+        "description": "用 in 保留正文命中任一关键词的规则。",
+        "placeholder": "weibo"
+      },
+      "out": {
+        "label": "排除规则",
+        "description": "用 out 排除正文命中任一关键词的规则。",
+        "placeholder": "ad.example.com"
+      },
+      "hide": {
+        "label": "筛除处理",
+        "description": "同时使用 in 和 out 时，hide=0 仅将 out 命中的规则保留为禁用。正则筛除直接移除。",
+        "options": [
+          {
+            "label": "移除（默认）",
+            "value": "1"
+          },
+          {
+            "label": "保留为禁用",
+            "value": "0"
+          }
+        ]
+      },
+      "regex": {
+        "label": "正则保留",
+        "description": "用 regex 匹配规则正文，保留命中的条目。",
+        "placeholder": "weibo|bilibili"
+      },
+      "regout": {
+        "label": "正则排除",
+        "description": "用 regout 匹配规则正文，排除命中的条目。",
+        "placeholder": "ad|tracking"
+      },
+      "policy": {
+        "label": "统一策略",
+        "description": "用 policy 统一策略。留空沿用原策略，来源无策略时用 Shawn。",
+        "placeholder": "Proxy"
+      },
+      "pset": {
+        "label": "策略映射",
+        "description": "pset 在 policy 之后生效。填 正则@策略，多项用 + 连接。正则中的 @ 写作 %40，策略名中的 + 写作 %2B。",
+        "placeholder": "weibo@Proxy"
+      },
+      "fcr": {
+        "label": "接口模式",
+        "description": "用 fcr 设置分流规则的网络接口模式。",
+        "options": [
+          {
+            "label": "沿用来源",
+            "value": ""
+          },
+          {
+            "label": "强制蜂窝数据",
+            "value": "1"
+          },
+          {
+            "label": "混合接口",
+            "value": "2"
+          },
+          {
+            "label": "负载均衡",
+            "value": "3"
+          }
+        ]
+      },
+      "via": {
+        "label": "指定接口",
+        "description": "用 via 指定分流规则的接口名，填 0 使用 %TUN%。",
+        "placeholder": "0"
+      },
+      "relay": {
+        "label": "代理链",
+        "description": "用 relay 将节点订阅转成分流规则。填中转策略或节点名。以分流资源添加订阅，并关闭该引用的「策略偏好」。",
+        "placeholder": "中转策略组或节点名"
+      },
+      "ntf": {
+        "label": "解析通知",
+        "description": "用 ntf 设置解析通知。正常导入及筛选无匹配项时默认静默。",
+        "options": [
+          {
+            "label": "异常提醒（默认）",
+            "value": ""
+          },
+          {
+            "label": "仅关键提醒",
+            "value": "0"
+          },
+          {
+            "label": "显示汇总",
+            "value": "1"
+          }
+        ]
+      },
+      "cnt": {
+        "label": "规则预览",
+        "description": "用 cnt 查看最多 10 条输出规则的位置和类型，优先于解析通知设置。",
+        "onValue": "1",
+        "offValue": ""
+      },
+      "type": {
+        "label": "来源格式",
+        "description": "用 type 手动指定来源格式，默认自动识别。",
+        "options": [
+          {
+            "label": "自动识别",
+            "value": ""
+          },
+          {
+            "label": "分流规则",
+            "value": "rule"
+          },
+          {
+            "label": "域名集合",
+            "value": "domain-set"
+          }
+        ]
+      },
+      "dst": {
+        "label": "转换目标",
+        "description": "用 dst 指定转换目标，默认将 Surge 模块转为重写，规则集转为分流。",
+        "options": [
+          {
+            "label": "自动转换",
+            "value": ""
+          },
+          {
+            "label": "重写",
+            "value": "rewrite"
+          },
+          {
+            "label": "分流",
+            "value": "filter"
+          }
+        ]
+      },
+      "replace": {
+        "label": "正则替换",
+        "description": "用 replace 对规则正文做正则替换，保留行首说明。填写 正则@替换文本。多项用 + 连接。正则中的 @ 写作 %40，替换文本中的 + 写作 %2B。",
+        "placeholder": "example@sample"
+      },
+      "UA": {
+        "label": "UA 替换",
+        "description": "build 921+ 的远程 HTTP(S) 资源可用所选 UA 重取一次。Shadowrocket 对应 UA=1，自定义使用 user-agent。",
+        "options": [
+          {
+            "label": "Quantumult X 默认",
+            "value": ""
+          },
+          {
+            "label": "Shadowrocket",
+            "value": "UA=1"
+          },
+          {
+            "label": "Surge iOS",
+            "value": "user-agent=Surge%20iOS%2F3618"
+          },
+          {
+            "label": "Stash",
+            "value": "user-agent=Stash"
+          },
+          {
+            "label": "Loon iOS",
+            "value": "user-agent=Loon%2F991%20CFNetwork%2F3896.100.1.1.1%20Darwin%2F27.0.0"
+          },
+          {
+            "label": "Mihomo（Clash.Meta）",
+            "value": "user-agent=clash.meta"
+          },
+          {
+            "label": "Clash Verge Rev",
+            "value": "user-agent=clash-verge%2Fv2.5.10"
+          }
+        ]
+      }
+    },
+    "rewrite": {
+      "in": {
+        "label": "保留规则",
+        "description": "用 in 保留正文命中任一关键词的规则。",
+        "placeholder": "weibo"
+      },
+      "out": {
+        "label": "排除规则",
+        "description": "用 out 排除正文命中任一关键词的规则。",
+        "placeholder": "ad.example.com"
+      },
+      "hide": {
+        "label": "筛除处理",
+        "description": "hide=0 将关键词筛除的规则保留为禁用。正则筛除直接移除。",
+        "options": [
+          {
+            "label": "移除（默认）",
+            "value": "1"
+          },
+          {
+            "label": "保留为禁用",
+            "value": "0"
+          }
+        ]
+      },
+      "regex": {
+        "label": "正则保留",
+        "description": "用 regex 匹配规则正文和主机名，保留命中的条目。",
+        "placeholder": "weibo|bilibili"
+      },
+      "regout": {
+        "label": "正则排除",
+        "description": "用 regout 匹配规则正文和主机名，排除命中的条目。",
+        "placeholder": "ad|tracking"
+      },
+      "inhn": {
+        "label": "保留主机名",
+        "description": "用 inhn 保留 hostname 列表中命中任一关键词的主机名。",
+        "placeholder": "api.example.com"
+      },
+      "outhn": {
+        "label": "排除主机名",
+        "description": "用 outhn 排除 hostname 列表中命中任一关键词的主机名。",
+        "placeholder": "ad.example.com"
+      },
+      "replace": {
+        "label": "正则替换",
+        "description": "用 replace 对规则正文和合并后的主机名做正则替换。填写 正则@替换文本。多项用 + 连接。正则中的 @ 写作 %40，替换文本中的 + 写作 %2B。",
+        "placeholder": "example@sample"
+      },
+      "cdn": {
+        "label": "链接转 CDN",
+        "description": "用 cdn 将重写规则中的 GitHub Raw 链接改为 jsDelivr 链接。",
+        "onValue": "1",
+        "offValue": ""
+      },
+      "ntf": {
+        "label": "解析通知",
+        "description": "用 ntf 设置解析通知。正常导入及筛选无匹配项时默认静默。",
+        "options": [
+          {
+            "label": "异常提醒（默认）",
+            "value": ""
+          },
+          {
+            "label": "仅关键提醒",
+            "value": "0"
+          },
+          {
+            "label": "显示汇总",
+            "value": "1"
+          }
+        ]
+      },
+      "cnt": {
+        "label": "规则预览",
+        "description": "用 cnt 查看最多 10 条输出规则的位置和类型，优先于解析通知设置。",
+        "onValue": "1",
+        "offValue": ""
+      },
+      "type": {
+        "label": "来源格式",
+        "description": "用 type 手动指定来源格式，默认自动识别。",
+        "options": [
+          {
+            "label": "自动识别",
+            "value": ""
+          },
+          {
+            "label": "Surge 模块",
+            "value": "module"
+          }
+        ]
+      },
+      "dst": {
+        "label": "转换目标",
+        "description": "用 dst 指定转换目标，默认将 Surge 模块转为重写，规则集转为分流。",
+        "options": [
+          {
+            "label": "自动转换",
+            "value": ""
+          },
+          {
+            "label": "重写",
+            "value": "rewrite"
+          },
+          {
+            "label": "分流",
+            "value": "filter"
+          }
+        ]
+      },
+      "UA": {
+        "label": "UA 替换",
+        "description": "build 921+ 的远程 HTTP(S) 资源可用所选 UA 重取一次。Shadowrocket 对应 UA=1，自定义使用 user-agent。",
+        "options": [
+          {
+            "label": "Quantumult X 默认",
+            "value": ""
+          },
+          {
+            "label": "Shadowrocket",
+            "value": "UA=1"
+          },
+          {
+            "label": "Surge iOS",
+            "value": "user-agent=Surge%20iOS%2F3618"
+          },
+          {
+            "label": "Stash",
+            "value": "user-agent=Stash"
+          },
+          {
+            "label": "Loon iOS",
+            "value": "user-agent=Loon%2F991%20CFNetwork%2F3896.100.1.1.1%20Darwin%2F27.0.0"
+          },
+          {
+            "label": "Mihomo（Clash.Meta）",
+            "value": "user-agent=clash.meta"
+          },
+          {
+            "label": "Clash Verge Rev",
+            "value": "user-agent=clash-verge%2Fv2.5.10"
+          }
+        ]
+      }
+    }
+  };
 function parserSections() {
     var kind = parserResourceType();
     var chosen = parserSectionsInner(kind);
@@ -158,6 +804,8 @@ $parser.uiToHash = function (values) {
     if (values.__unknown) parts.push(values.__unknown);
     return parts.join("&");
 };
+
+// end ==== Parser Helper UI by Quantumult-X (918+) ====
 
 function buildNum() {
     if (typeof $environment === "undefined" || !$environment) return NaN;
@@ -2952,7 +3600,7 @@ function main() {
     var inRetry = !!(resource.user_agent && resource.user_agent.length);
     function uaRetry() {
         var agent = params["user-agent"] || "Shadowrocket/3218 CFNetwork/3860.600.12 Darwin/25.5.0 iPhone18,1";
-        $done({ retry: { user_agent: agent } });
+        $done({ retry: { user_agent: agent }, error: "订阅内容无法直接导入，已请求更换 User-Agent 重新拉取；若仍失败请检查订阅地址。" });
     }
     var paramError = params.__error || "";
     if (!paramError && ((params.ptn !== undefined && params.ptn !== "" && !/^[0-8]$/.test(params.ptn)) ||

@@ -22,7 +22,7 @@ Long-press the icon at the bottom right of Quantumult X, tap the refresh button 
 :::
 
 ```ini
-resource_parser_url = http://qx.tatalvpai.vip/resource-parser.js
+resource_parser_url = https://qx.tatalvpai.vip/resource-parser.js
 ```
 
 ## Parameters have no effect {lang="en"}

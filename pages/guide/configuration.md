@@ -22,7 +22,7 @@ Add this line to the `[general]` section of your Quantumult X configuration file
 :::
 
 ```ini
-resource_parser_url = http://qx.tatalvpai.vip/resource-parser.js
+resource_parser_url = https://qx.tatalvpai.vip/resource-parser.js
 ```
 
 ::: en

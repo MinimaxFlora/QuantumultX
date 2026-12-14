@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 
 // The parser ships as a plain Quantumult X script without ESM exports,
 // so load it through a CommonJS-style module shim instead of importing it.
-const parserPath = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "Scripts", "resource-parser.js");
+const parserPath = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "scripts", "resource-parser.js");
 const parserModule = { exports: {} };
 globalThis.module = parserModule;
 try {
@@ -204,4 +204,31 @@ test("v2rayn domain-set relay hide profile", () => {
     const prof = runMine("[server_remote]\nhttps://example.com/sub1, tag=Sub1, opt-parser=true\n[filter_remote]\nhttps://example.com/rules.list, tag=Rules", { type: "server" });
     assert.strictEqual(prof.result.content, "");
     assert.ok(prof.notes[0].o["open-url"].includes("add-resource"));
+});
+test("panel structure and missing params and bugfixes", () => {
+    const sandbox = { console, atob, btoa, $resource: { type: "filter" }, $environment: { version: "1.5.0 build970" } };
+    sandbox.globalThis = sandbox; vm.createContext(sandbox);
+    vm.runInContext(fs.readFileSync(parserPath, "utf8"), sandbox);
+    const schema = sandbox.$parser.hashSchema();
+    assert.strictEqual(schema.version, 1);
+    assert.ok(schema.sections.length >= 5);
+    const keys = schema.sections.flatMap(g => g.items.map(i => i.key));
+    for (const k of ["hide", "fcr", "via", "relay", "ntf", "type", "dst", "UA"]) assert.ok(keys.includes(k), k);
+    const ui = sandbox.$parser.hashToUI("in=香港+台湾&hide=0&unknownkey=1");
+    assert.strictEqual(ui.unknown, "unknownkey=1");
+    assert.match(sandbox.$parser.uiToHash({ hide: "0", cnt: false }), /hide=0/);
+    const dup = ss + "\n" + ss;
+    assert.strictEqual(runMine(dup, { link: "https://e.com/s#del=1" }).decoded.trim().split("\n").length, 1);
+    assert.match(runMine(ss, { link: "https://e.com/s#suffix=1&tls13=1&cap=1" }).decoded, /tls13=true/);
+    assert.match(runMine(ss, { link: "https://e.com/s#emoji=1" }).decoded, /🇭🇰/);
+    const oman = "ss://" + Buffer.from("aes-256-gcm:p").toString("base64") + "@om.example.com:8388#阿曼 01";
+    assert.match(runMine(oman, { link: "https://e.com/s#emoji=1" }).decoded, /🇴🇲/);
+    const plugin = "ss://" + Buffer.from("aes-256-gcm:p").toString("base64") + "@hk.example.com:8388/?plugin=obfs-local%3Bobfs%3Dhttp%3Bobfs-host%3Dcdn.example.com#HK";
+    assert.ok(!runMine(plugin).decoded.includes("8388/"));
+    const fin = runMine("FINAL,Proxy", { type: "filter" });
+    assert.ok(!fin.result.content.includes("Shawn"));
+    const and = runMine("AND,((DOMAIN,a.com),(DOMAIN,b.com)),Proxy", { type: "filter" });
+    assert.ok(!and.result.content.includes("DOMAIN,a.com"));
+    const plain = runMine(ss, { link: "https://e.com/s#b64=0" });
+    assert.match(plain.result.content, /^shadowsocks=/);
 });

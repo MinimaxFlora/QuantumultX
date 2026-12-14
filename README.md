@@ -11,7 +11,7 @@ Quantumult X 资源解析器：将其它格式的服务器订阅、分流规则�
 在 Quantumult X 配置文件 `[general]` 部分加入：
 
 ```ini
-resource_parser_url = https://raw.githubusercontent.com/MinimaxFlora/QuantumultX/main/Scripts/resource-parser.js
+resource_parser_url = http://qx.tatalvpai.vip/resource-parser.js
 ```
 
 在订阅链接后加 `#` 使用参数，不同参数用 `&` 连接：

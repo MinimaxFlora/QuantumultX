@@ -30,6 +30,13 @@
 | `UA=1` / `user-agent=...` | build 921+ 以指定 UA 重拉远程资源；`UA=0` 关闭自动重试 |
 | `type=nodes/list/clash/domain-set/rule/module` | 强制指定来源格式 |
 | `dst=rewrite/filter` | 模块/规则集转换目标 |
+| `suffix=1/-1` | 节点名后/前加类型字形 |
+| `del=1` | 重名节点去重删除 |
+| `tls13=1` | 强制 `tls13=true` |
+| `cap=1/-1/2` | 节点名大写/小写/首字母大写 |
+| `sortx=1/-1` | 分组内二次排序 |
+| `b64=0` | 输出明文（默认 Base64） |
+| `dbg=1` | 通知追加识别格式诊断 |
 | `profile=111` | 完整配置远程资源选择位（节点/分流/重写） |
 
 示例：`#in=香港.0\.2倍率+台湾&out=BGP&regex=iplc`、`#rename=香港@HK+@[1X]`

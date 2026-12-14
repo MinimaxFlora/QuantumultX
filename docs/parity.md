@@ -22,7 +22,8 @@
 - v2rayN 路由 JSON、domain-set（`type=domain-set` 精确域名）、relay 代理链、hide=0 禁用行保留
 - profile 完整配置远程资源引导添加（open-url）、订阅链接扫码引导、Loon 导入链接引导
 - ptn/npt 字形、占位符 `$type/$index/$emoji/$tag`、sfilter/srename 自定义脚本、sort 关键词分组
-- UA 重拉（`UA=1`/`user-agent=`/自动重试/`UA=0` 关闭）、ntf/cnt/info 通知分级、build 门控（670/844/845/921）
+- UA 重拉（`UA=1`/`user-agent=`/自动重试/`UA=0` 关闭）、ntf/cnt/info 通知分级、build 门控（646/665/670/712/771/844/845/921/938 等）
+- b64/cap/dbg/del/sortx/suffix/tls13 参数；emoji 地区表 130+；面板 {version,sections} 结构与三面板全字段
 
 ## 剩余差距（如实记录）
 
@@ -30,6 +31,5 @@
 - sort 关键词分组的未匹配项位置与参考个别样例不一致（按文档语义实现：`>` 靠前、`<` 靠后）
 - Clash YAML 为子集解析器：多行字符串、复杂锚点别名链、proxy-providers 远程内容拉取不支持（与参考一致仅提示未导入）
 - Surge/Loon 极长尾选项（脚本 argument 等）按参考策略警告或拒转，未逐项全覆盖
-- Parser Helper UI 面板字段为核心子集，未与参考逐项一致
 
-核心与长尾路径均有本地测试（20 项）与参考输出对照测试覆盖。
+核心与长尾路径均有本地测试（21 项）与参考输出对照测试覆盖。

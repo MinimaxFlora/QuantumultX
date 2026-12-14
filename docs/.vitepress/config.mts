@@ -22,6 +22,8 @@ export default defineConfig({
             { text: "首页", link: "/" },
             { text: "使用指南", link: "/guide/" },
             { text: "参数说明", link: "/guide/params" },
+            { text: "示例", link: "/guide/examples" },
+            { text: "FAQ", link: "/guide/faq" },
             { text: "GitHub", link: "https://github.com/MinimaxFlora/QuantumultX" }
         ],
         sidebar: [
@@ -30,11 +32,19 @@ export default defineConfig({
                 items: [
                     { text: "介绍与安装", link: "/guide/" },
                     { text: "参数说明", link: "/guide/params" },
+            { text: "示例", link: "/guide/examples" },
+            { text: "FAQ", link: "/guide/faq" },
+                    { text: "使用示例", link: "/guide/examples" },
+                    { text: "常见问题", link: "/guide/faq" },
+                    { text: "更新日志", link: "/guide/changelog" },
                     { text: "功能对照", link: "/guide/parity" }
                 ]
             }
         ],
         socialLinks: [{ icon: "github", link: "https://github.com/MinimaxFlora/QuantumultX" }],
-        search: { provider: "local" }
+        search: { provider: "local" },
+        outline: { level: [2, 3], label: "本页目录" },
+        docFooter: { prev: "上一页", next: "下一页" },
+        lastUpdated: { text: "最后更新" }
     }
 });

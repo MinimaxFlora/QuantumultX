@@ -9,7 +9,7 @@ Quantumult X 资源解析器把其它格式的服务器订阅、分流规则、�
 在 Quantumult X 配置文件 `[general]` 部分加入：
 
 ```ini
-resource_parser_url = https://raw.githubusercontent.com/MinimaxFlora/QuantumultX/main/Scripts/resource-parser.js
+resource_parser_url = http://qx.tatalvpai.vip/resource-parser.js
 ```
 
 如提示「没有自定义解析器」，长按右下角图标后点击左侧刷新按钮更新资源，后台退出 app，直到出现解析器说明。

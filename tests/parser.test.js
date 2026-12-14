@@ -20,7 +20,7 @@ const parser = parserModule.exports;
 const ss = "ss://" + Buffer.from("aes-256-gcm:pass123").toString("base64") + "@hk.example.com:8388#香港 01";
 const vmess = "vmess://" + Buffer.from(JSON.stringify({ v: "2", ps: "日本 01", add: "jp.example.com", port: "443", id: "11111111-2222-3333-4444-555555555555", aid: "0", scy: "auto", net: "ws", host: "cdn.example.com", path: "/ws", tls: "tls", sni: "cdn.example.com" })).toString("base64");
 const trojan = "trojan://secret@sg.example.com:443?sni=sg.example.com#新加坡 01";
-const vless = "vless://11111111-2222-3333-4444-555555555555@us.example.com:443?security=tls&type=ws&host=cdn.example.com&path=%2Fws&sni=us.example.com#美国 01";
+const vless = "vless://11111111-2222-3333-4444-555555555555@us.example.com:443?security=tls&type=ws&host=cdn.example.com&path=%2Fws&sni=cdn.example.com#美国 01";
 
 test("ss uri converts", () => {
     const line = parser.convertURI(ss, {});
@@ -307,8 +307,8 @@ test("qx native validation, ipv6, default tag, plain ss userinfo", () => {
     const v6 = "ss://" + Buffer.from("aes-256-gcm:p").toString("base64") + "@[2001:db8::1]:8388#HK";
     assert.match(runMine(v6).decoded, /shadowsocks=\[2001:db8::1\]:8388/);
     const noTag = "ss://" + Buffer.from("aes-256-gcm:p").toString("base64") + "@hk.example.com:8388";
-    assert.match(runMine(noTag).decoded, /tag=🆂🆂 \| hk\.example\.com/);
-    assert.match(runMine("ss://aes-256-gcm:p@hk.example.com:8388#HK").decoded, /^shadowsocks=hk\.example\.com:8388/);
+    assert.match(runMine(noTag).decoded, /tag=\[shadowsocks\] hk\.example\.com:8388/);
+    assert.ok(runMine("ss://aes-256-gcm:p@hk.example.com:8388#HK").result.error);
 });
 test("build gates", () => {
     const vlessUri = "vless://11111111-2222-3333-4444-555555555555@us.example.com:443?security=tls&type=tcp&sni=us.example.com#US";

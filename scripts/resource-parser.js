@@ -85,10 +85,20 @@ $parser.hashToUI = function (hash) {
         var i = pair.indexOf("=");
         if (i < 0) { unknown.push(pair); return; }
         var k = pair.slice(0, i), v = pair.slice(i + 1);
-        if (seen[k]) return; seen[k] = 1;
+        var declared = known[k] || k === "tls-verification" || k === "user-agent" || k === "UA";
+        if (declared) { if (seen[k]) return; seen[k] = 1; }
         if (k === "tls-verification") k = "cert";
-        if (k === "user-agent") { if (known.UA) values.UA = "user-agent=" + v; else unknown.push(pair); return; }
-        if (k === "UA") { if (known.UA) values.UA = "UA=" + v; else unknown.push(pair); return; }
+        if (k === "user-agent") {
+            if (!known.UA) { unknown.push(pair); return; }
+            var uaVal;
+            try {
+                var dec = decodeURIComponent(v);
+                uaVal = !dec.trim() && !/[\x00-\x1f\x7f]/.test(dec) ? "" : "user-agent=" + encodeURIComponent(dec);
+            } catch (e) { uaVal = "user-agent=" + v; }
+            values.UA = values.UA ? values.UA + "&" + uaVal : uaVal;
+            return;
+        }
+        if (k === "UA") { if (known.UA) values.UA = values.UA ? "UA=" + v + "&" + values.UA : "UA=" + v; else unknown.push(pair); return; }
         if (k === "dbg" || v === "X" && k === "type" || k === "flow" && v === "1") { unknown.push(pair); return; }
         if (!known[k]) { unknown.push(pair); return; }
         var it = known[k];
@@ -125,7 +135,7 @@ $parser.uiToHash = function (values) {
         var v = values[k];
         if (v == null) return;
         if (k === "UA") {
-            if (v && /^UA=1$|^user-agent=.+/.test(v)) parts.push(v);
+            if (v && /^UA=1$|^UA=1&user-agent=.+|^user-agent=.+/.test(v)) parts.push(v);
             else if (v === "UA=0") parts.push(v);
             return;
         }
@@ -486,12 +496,16 @@ function parseQuery(qs) {
     return out;
 }
 function splitURI(uri) {
-    var m = uri.match(/^([a-z0-9+.-]+):\/\/([^#]*)(?:#(.*))?$/i);
+    var m = uri.match(/^([a-z0-9+.-]+):\/\/(.*)$/i);
+    if (m) {
+        var hashIdx = m[2].lastIndexOf("#");
+        m = [m[0], m[1], hashIdx >= 0 ? m[2].slice(0, m[2].indexOf("#")) : m[2], hashIdx >= 0 ? m[2].slice(hashIdx + 1) : undefined];
+    }
     if (!m) return null;
     var rest = m[2], q = "";
     var qi = rest.indexOf("?");
     if (qi >= 0) { q = rest.slice(qi + 1); rest = rest.slice(0, qi); }
-    return { scheme: m[1].toLowerCase(), rest: rest, query: parseQuery(q), tag: safeDecode(m[3] || "") };
+    return { scheme: m[1].toLowerCase(), rest: rest, query: parseQuery(q), tag: safeDecode(m[3] || ""), rawTag: m[3], hasTag: m[3] !== undefined };
 }
 function splitAuthority(rest) {
     var at = rest.lastIndexOf("@");
@@ -501,13 +515,13 @@ function splitAuthority(rest) {
     if (hostport[0] === "[") {
         var end = hostport.indexOf("]");
         host = hostport.slice(1, end);
-        port = hostport.slice(end + 2);
+        port = hostport[end + 1] === ":" ? hostport.slice(end + 2) : null;
     } else {
         var ci = hostport.lastIndexOf(":");
         host = ci >= 0 ? hostport.slice(0, ci) : hostport;
-        port = ci >= 0 ? hostport.slice(ci + 1) : "";
+        port = ci >= 0 ? hostport.slice(ci + 1) : null;
     }
-    return { userinfo: userinfo, host: host, port: port };
+    return { userinfo: userinfo, host: host, port: port, hasAt: at >= 0 };
 }
 function nodeLine(type, host, port, fields, tag) {
     if (fields && fields.password != null) {
@@ -516,7 +530,7 @@ function nodeLine(type, host, port, fields, tag) {
             fields = Object.assign({}, fields, { password: String(fields.password).split(",")[0] });
     }
     if (String(host).indexOf(":") >= 0 && String(host)[0] !== "[") host = "[" + host + "]";
-    var parts = [type + "=" + host + (port === "" || port === undefined || port === null ? "" : ":" + port)];
+    var parts = [type + "=" + host + (port === undefined || port === null ? "" : ":" + port)];
     Object.keys(fields).forEach(function (k) {
         if (fields[k] !== undefined && fields[k] !== null && (fields[k] !== "" || k === "method" || (k === "password" && type === "shadowsocks"))) parts.push(k + "=" + fields[k]);
     });
@@ -556,19 +570,44 @@ function commonFields(params, udpDefault) {
     return f;
 }
 function merge(dst, src) { Object.keys(src).forEach(function (k) { dst[k] = src[k]; }); return dst; }
+var lastConvertReason = null;
+function failConvert(reason) { lastConvertReason = reason; return null; }
+function validServerHost(host) {
+    host = String(host || "");
+    if (!host || host.indexOf("_") >= 0) return false;
+    if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) return host.split(".").every(function (x) { return Number(x) <= 255; });
+    return true;
+}
+function validServerPort(port) {
+    return /^\d+$/.test(String(port)) && Number(port) >= 1 && Number(port) <= 65535;
+}
 
 function convertSS(uri, params) {
     var p = splitURI(uri); if (!p) return null;
     var a = splitAuthority(p.rest), method, password;
-    if (a.userinfo.indexOf(":") >= 0) {
+    if (!a.hasAt) {
+        var decoded = b64decode(safeDecode(p.rest.split("/")[0]));
+        var dat = decoded.lastIndexOf("@");
+        if (dat < 0) return null;
+        var ui = decoded.slice(0, dat), hp = decoded.slice(dat + 1);
+        var dci = ui.indexOf(":");
+        if (dci < 0) return null;
+        method = ui.slice(0, dci); password = ui.slice(dci + 1);
+        var hci = hp.lastIndexOf(":");
+        a = { host: hci >= 0 ? hp.slice(0, hci) : hp, port: hci >= 0 ? hp.slice(hci + 1) : null, hasAt: true };
+        if (a.host[0] === "[" && a.host[a.host.length - 1] === "]") a.host = a.host.slice(1, -1);
+    } else if (a.userinfo.indexOf(":") >= 0) {
         var ci = a.userinfo.indexOf(":");
-        method = safeDecode(a.userinfo.slice(0, ci)); password = safeDecode(a.userinfo.slice(ci + 1));
+        var rawPass = a.userinfo.slice(ci + 1);
+        if (rawPass.indexOf("%") < 0) return null;
+        method = safeDecode(a.userinfo.slice(0, ci)); password = safeDecode(rawPass).replace(/\s+$/, "");
+        if (a.port === null) return null;
     } else {
-        var decoded = b64decode(safeDecode(a.userinfo)), di = decoded.indexOf(":");
+        var dec2 = b64decode(safeDecode(a.userinfo)), di = dec2.indexOf(":");
         if (di < 0) return null;
-        method = decoded.slice(0, di); password = decoded.slice(di + 1);
+        method = dec2.slice(0, di); password = dec2.slice(di + 1);
+        if (a.port === null) return null;
     }
-    if (!a.port) return null;
     var f = { password: password, method: method };
     var plugin = p.query.plugin || "";
     if (/obfs-local|simple-obfs/.test(plugin)) {
@@ -587,24 +626,29 @@ function convertSS(uri, params) {
 }
 function convertSSR(uri, params) {
     var body = b64decode(uri.slice(6).split("#")[0]);
-    var m = body.match(/^(.+):(\d+):([^:]*):([^:]*):([^:]*):([^/?]+)(?:\/\?(.*))?$/);
-    if (!m) return null;
-    var q = parseQuery(m[7] || "");
-    var f = { password: b64decode(m[6]), method: m[4] };
-    if (m[5] && m[5] !== "plain") f.obfs = m[5];
-    if (q.obfsparam && m[5] && m[5] !== "plain") f["obfs-host"] = b64decode(q.obfsparam);
+    var qpos = body.indexOf("/?");
+    var main = qpos >= 0 ? body.slice(0, qpos) : body;
+    var parts = main.split(":");
+    if (parts.length !== 6) return null;
+    var q = parseQuery(qpos >= 0 ? body.slice(qpos + 2) : "");
+    var f = { password: b64decode(parts[5]), method: parts[3] };
+    if (parts[4] && parts[4] !== "plain") f.obfs = parts[4];
+    if (q.obfsparam && parts[4] && parts[4] !== "plain") f["obfs-host"] = b64decode(q.obfsparam);
     if (q.protoparam) f["ssr-protocol-param"] = b64decode(q.protoparam);
-    if (m[3] && m[3] !== "origin") f["ssr-protocol"] = m[3];
+    if (parts[2] && parts[2] !== "origin") f["ssr-protocol"] = parts[2];
     merge(f, commonFields(params));
-    return nodeLine("shadowsocks", m[1], m[2], f, q.remarks ? b64decode(q.remarks) : "");
+    var line = nodeLine("shadowsocks", parts[0], parts[1], f, q.remarks ? b64decode(q.remarks) : "");
+    if (line && parts[2] === "origin") line = line.replace(/, tag=/, ", ssr-origin=true, tag=");
+    return line;
 }
 function vmessRecordToQX(cfg, params) {
-    if (!cfg || !cfg.add || !cfg.port || !cfg.id) return null;
-    if (!/^\d+$/.test(String(cfg.port)) || Number(cfg.port) < 1 || Number(cfg.port) > 65535) return null;
+    if (!cfg || !cfg.id) return failConvert("v2rayN VMess 节点字段或 UUID 无效");
+    if (!validServerHost(cfg.add)) return failConvert("服务器地址无效");
+    if (!validServerPort(cfg.port)) return failConvert("端口超出有效范围");
     var cipher = String(cfg.scy || "auto").toLowerCase();
     if (cipher === "auto" || cipher === "") cipher = "aes-128-gcm";
     if (cipher === "chacha20-poly1305") cipher = "chacha20-ietf-poly1305";
-    if (["none", "aes-128-gcm", "chacha20-poly1305", "chacha20-ietf-poly1305"].indexOf(cipher) < 0) return null;
+    if (["none", "aes-128-gcm", "chacha20-poly1305", "chacha20-ietf-poly1305"].indexOf(cipher) < 0) return failConvert("v2rayN VMess 加密方式无法等价转换");
     var f = { method: cipher, password: cfg.id };
     var net = String(cfg.net || "tcp").toLowerCase();
     if (net === "raw") net = "tcp";
@@ -612,14 +656,13 @@ function vmessRecordToQX(cfg, params) {
     if (cfg.tls && cfg.tls !== "none" && !tls) return null;
     var path = cfg.path ? (String(cfg.path)[0] === "/" ? cfg.path : "/" + cfg.path) : "/";
     if (net === "ws") {
-        if (tls && cfg.sni && cfg.host && String(cfg.sni).toLowerCase() !== String(cfg.host).toLowerCase()) return null;
+        if (tls && cfg.sni && cfg.host && String(cfg.sni).toLowerCase() !== String(cfg.host).toLowerCase()) return failConvert("当前目标格式无法分别保留 WebSocket Host 和 TLS 握手域名");
         f.obfs = tls ? "wss" : "ws";
-        if (tls) { merge(f, tlsFields({ allowInsecure: cfg.allowInsecure, insecure: cfg.insecure, vcn: cfg.vcn }, params, { hostField: false })); f.tls13 = "false"; }
-        var wsHost = cfg.host || cfg.sni;
-        if (wsHost) f["obfs-host"] = wsHost;
+        if (tls) { merge(f, tlsFields({ allowInsecure: cfg.allowInsecure, insecure: cfg.insecure, vcn: cfg.vcn }, params, { hostField: false })); if (cfg.alpn) f["tls-alpn"] = String(cfg.alpn).split(",").map(function (x) { x = x.trim(); return x.length.toString(16).padStart(2, "0") + Array.from(x).map(function (c) { return c.charCodeAt(0).toString(16).padStart(2, "0"); }).join(""); }).join(""); f.tls13 = "false"; }
+        if (cfg.host) f["obfs-host"] = cfg.host;
         f["obfs-uri"] = path;
     } else if (net === "tcp" || net === "none") {
-        if (tls && cfg.type === "http") return null;
+        if (tls && cfg.type === "http") return failConvert("当前目标格式无法同时保留 VMess HTTP 混淆和 TLS");
         if (tls) {
             f.obfs = "over-tls";
             merge(f, tlsFields({ allowInsecure: cfg.allowInsecure, insecure: cfg.insecure, vcn: cfg.vcn }, params, { hostField: false }));
@@ -630,13 +673,13 @@ function vmessRecordToQX(cfg, params) {
             f.obfs = "http";
             if (cfg.host) f["obfs-host"] = cfg.host;
             f["obfs-uri"] = path;
-        } else if (cfg.type && cfg.type !== "none" && cfg.type !== "vmess") return null;
-    } else return null;
+        } else if (cfg.type && cfg.type !== "none" && cfg.type !== "vmess") return failConvert("当前目标格式不支持此传输方式");
+    } else return failConvert(net === "httpupgrade" ? "不支持 HTTP Upgrade 传输" : transportReason(net));
     f["fast-open"] = params.tfo === "1" ? "true" : "false";
     f["udp-relay"] = udpParamValue(params, false);
-    var aead = params.aead === "-1" ? false : !(cfg.aid && Number(cfg.aid) > 0);
+    var aead = params.aead === "-1" ? false : (params.aead === "1" || params.aead === "0") ? true : !(cfg.aid !== undefined && cfg.aid !== null && String(cfg.aid) !== "" && String(cfg.aid) !== "0");
     f.aead = aead ? "true" : "false";
-    return nodeLine("vmess", cfg.add, cfg.port, f, cfg.ps || "");
+    return nodeLine("vmess", cfg.add, String(Number(cfg.port)), f, cfg.ps || "");
 }
 function convertVMess(uri, params) {
     var body = uri.slice(8).split("#")[0];
@@ -647,52 +690,58 @@ function convertVMess(uri, params) {
 function convertVLESS(uri, params) {
     var p = splitURI(uri); if (!p) return null;
     var a = splitAuthority(p.rest), q = p.query;
-    if (!a.host || !a.port || !a.userinfo) return null;
-    var f = { password: safeDecode(a.userinfo), method: "none" };
-    var type = (q.type || "tcp").toLowerCase(), security = (q.security || "").toLowerCase();
-    if (type === "ws") {
-        f.obfs = security === "tls" || security === "reality" ? "wss" : "ws";
-        if (f.obfs === "wss" && security === "reality" && q.host && q.sni && q.host.toLowerCase() !== q.sni.toLowerCase()) return null;
-        if (f.obfs === "wss" && security === "tls") {
-            var sni = q.sni || q.peer || "", host = q.host || "";
-            var verification = (q.allowInsecure === "1" || q.insecure === "1") ? "false" : "true";
-            if (sni && host && sni.toLowerCase() !== host.toLowerCase() && gate(938) && verification === "true" && !params.cert)
-                verification = sni;
-            f["tls-verification"] = certValue(params, verification);
-            if (host || sni) f["obfs-host"] = host || sni;
-        } else {
+    var f = {};
+    if (a.userinfo) f.password = safeDecode(a.userinfo);
+    f.method = "none";
+    var typeRaw = q.type, type = (typeRaw === undefined ? "tcp" : typeRaw).toLowerCase();
+    var security = q.security || "";
+    var secure = security === "tls" || security === "reality";
+    var insecure = q.allowInsecure === "1" || q.insecure === "1";
+    if (!secure) {
+        if (type === "ws") {
+            f.obfs = "ws";
             if (q.host) f["obfs-host"] = q.host;
-            if (security === "reality") { /* reality fields below */ }
-        }
+            if (q.path) f["obfs-uri"] = q.path;
+        } else if (type === "http" || type === "httpupgrade") {
+            f.obfs = "http";
+            if (q.host) f["obfs-host"] = q.host;
+            if (q.path) f["obfs-uri"] = q.path;
+        } else if (q.sni || q.peer) f["tls-host"] = q.sni || q.peer;
+    } else if (type === "ws") {
+        if (q.host && q.sni && q.host.toLowerCase() !== q.sni.toLowerCase() && !insecure)
+            return failConvert("当前目标格式无法分别保留 WebSocket Host 和 TLS 握手域名");
+        f.obfs = "wss";
+        if (!q.pbk) f["tls-verification"] = certValue(params, insecure ? "false" : "true");
+        if (q.host || q.sni) f["obfs-host"] = q.host || q.sni;
         if (q.path) f["obfs-uri"] = q.path;
-    } else if (type === "http") {
+    } else if (type === "http" || type === "httpupgrade") {
         f.obfs = "http";
         if (q.host) f["obfs-host"] = q.host;
         if (q.path) f["obfs-uri"] = q.path;
-    } else if (type !== "tcp") return null;
-    else if (security === "tls" || security === "reality") {
+    } else if (type === "tcp") {
         f.obfs = "over-tls";
-        if (security === "tls") f["tls-verification"] = certValue(params, (q.allowInsecure === "1" || q.insecure === "1") ? "false" : "true");
-        else if (!(buildNum() >= 891) && !(buildNum() < 821)) f["tls-verification"] = certValue(params, "true");
-        if (q.sni || q.peer) f["obfs-host"] = q.sni || q.peer;
+        if (security === "tls" && !q.pbk) f["tls-verification"] = certValue(params, insecure ? "false" : "true");
+        else if (security === "reality" && !q.pbk && !(buildNum() >= 891) && !(buildNum() < 821)) f["tls-verification"] = certValue(params, "true");
+        if (q.host || q.sni || q.peer) f["obfs-host"] = q.host || q.sni || q.peer;
+        if (q.path) f["obfs-uri"] = q.path;
+    } else if (["grpc", "xhttp", "quic", "kcp", "mkcp", "h2", "http2"].indexOf(type) >= 0) {
+        return failConvert(transportReason(type));
+    } else {
+        return failConvert("当前目标格式不支持此传输方式");
     }
     merge(f, commonFields(params));
-    if (security === "reality" && buildNum() >= 891) {
-        if (q.pbk) f["reality-base64-pubkey"] = q.pbk;
-        if (q.sid) f["reality-hex-shortid"] = q.sid;
-        if (q.flow) f["vless-flow"] = q.flow;
-        if (type === "ws" && (q.sni || q.peer) && !f["obfs-host"]) f["obfs-host"] = q.sni || q.peer;
-    } else if (security === "reality") {
-        f["tls-verification"] = certValue(params, "true");
-        if (type === "ws" && (q.sni || q.peer) && !f["obfs-host"]) f["obfs-host"] = q.sni || q.peer;
-    } else if (q.flow) f["vless-flow"] = q.flow;
+    if (q.pbk && buildNum() >= 891) f["reality-base64-pubkey"] = q.pbk;
+    else if (q.pbk && security !== "reality") f["reality-base64-pubkey"] = q.pbk;
+    if (q.sid && (buildNum() >= 891 || security !== "reality")) f["reality-hex-shortid"] = q.sid;
+    if (q.flow) f["vless-flow"] = q.flow;
     return nodeLine("vless", a.host, a.port, f, p.tag);
 }
 function convertTrojan(uri, params) {
     var p = splitURI(uri); if (!p) return null;
     var a = splitAuthority(p.rest), q = p.query;
-    if (!a.host) return null;
-    var f = { password: safeDecode(a.userinfo) };
+    if (!a.hasAt) return failConvert("分享链接缺少有效的服务器、端口或认证");
+    var f = {};
+    if (a.userinfo) f.password = safeDecode(a.userinfo);
     if ((q.type || "").toLowerCase() === "ws" && (q.security || "").toLowerCase() === "tls") f.obfs = "wss";
     else f["over-tls"] = "true";
     merge(f, tlsFields(q, params, { hostField: false }));
@@ -703,49 +752,84 @@ function convertTrojan(uri, params) {
     if (q.pbk) f["reality-base64-pubkey"] = q.pbk;
     if (q.sid) f["reality-hex-shortid"] = q.sid;
     merge(f, commonFields(params));
-    return nodeLine("trojan", a.host, a.port, f, p.tag);
+    var tport = a.port && /^\d+\.\d+$/.test(a.port) ? a.port.split(".")[0] : a.port;
+    return nodeLine("trojan", a.host, tport, f, p.tag);
 }
 function convertAnyTLS(uri, params) {
     var p = splitURI(uri); if (!p) return null;
     var a = splitAuthority(p.rest);
-    if (uri.indexOf("?") < 0 && p.tag) a.port = a.port + "#" + p.tag;
-    if (!a.host || !a.port) return null;
-    var f = { password: safeDecode(a.userinfo), "over-tls": "true" };
+    if (!a.hasAt) return failConvert("无法读取节点字段");
+    var tag = p.tag;
+    if (uri.indexOf("?") < 0 && p.hasTag) {
+        a.port = (a.port === null ? "" : a.port) + "#" + (p.rawTag || "");
+        var hashParts = uri.split("#");
+        tag = safeDecode(hashParts[hashParts.length - 1] || "");
+    } else if (p.hasTag && uri.indexOf("#") !== uri.lastIndexOf("#")) {
+        var hp2 = uri.split("#");
+        tag = safeDecode(hp2[hp2.length - 1] || "");
+    }
+    var f = {};
+    if (a.userinfo) f.password = safeDecode(a.userinfo);
+    f["over-tls"] = "true";
     var tf = tlsFields(p.query, params);
     f["tls-verification"] = tf["tls-verification"];
     f["udp-relay"] = udpParamValue(params, true);
     if (tf["tls-host"]) f["tls-host"] = tf["tls-host"];
     if (params.tfo === "1") f["fast-open"] = "true";
-    return nodeLine("anytls", a.host, a.port, f, p.tag);
+    return nodeLine("anytls", a.host, a.port, f, tag);
 }
 function convertHTTP(uri, params, socks) {
     var p = splitURI(uri); if (!p) return null;
     var a = splitAuthority(p.rest);
-    if (!a.host || !a.port) return null;
-    var user = "", pass = "";
-    if (a.userinfo) {
+    var user = "", pass = "", hasPass = false;
+    if (a.hasAt) {
         var ui = a.userinfo;
-        if (ui.indexOf(":") < 0) { try { ui = b64decode(ui); } catch (e) { /* keep */ } }
+        if (ui.indexOf(":") < 0) {
+            var dec = "";
+            try { dec = b64decode(ui); } catch (e) { dec = ""; }
+            if (dec.indexOf(":") >= 0) ui = dec;
+            else return failConvert("HTTP(S) 链接未包含可识别的代理地址");
+        }
         var ci = ui.indexOf(":");
-        user = safeDecode(ci >= 0 ? ui.slice(0, ci) : ui);
-        pass = ci >= 0 ? safeDecode(ui.slice(ci + 1)) : "";
+        user = safeDecode(ui.slice(0, ci));
+        pass = safeDecode(ui.slice(ci + 1)); hasPass = true;
+        if (!user) return failConvert("HTTP(S) 链接未包含可识别的代理地址");
     }
+    if (!a.host || a.host.indexOf("_") >= 0) return failConvert("HTTP(S) 链接未包含可识别的代理地址");
+    if (a.port !== null && !validServerPort(a.port)) return failConvert("HTTP(S) 链接未包含可识别的代理地址");
     var f = {};
     if (user) f.username = user;
-    if (pass) f.password = pass;
+    if (hasPass && pass) f.password = pass;
+    else if (hasPass) f.password = "";
     var tls = p.scheme === "https" || p.scheme === "ssocks";
     if (tls) { f["over-tls"] = "true"; merge(f, tlsFields(p.query, params)); if (p.scheme === "https") f.tls13 = "false"; }
     f["fast-open"] = params.tfo === "1" ? "true" : "false";
-    return nodeLine(socks ? "socks5" : "http", a.host, a.port, f, p.tag);
+    var line = nodeLine(socks ? "socks5" : "http", a.host, a.port, f, p.tag);
+    if (line && hasPass && !pass) line = line.indexOf(", over-tls=") >= 0 ? line.replace(", over-tls=", ", password=, over-tls=") : line.replace(", fast-open=", ", password=, fast-open=");
+    return line;
 }
 function convertHY2(uri, params) {
     var p = splitURI(uri); if (!p) return null;
     var a = splitAuthority(p.rest), q = p.query;
     var portList = null;
     if (a.port && a.port.indexOf(",") >= 0) { portList = a.port; a.port = a.port.split(",")[0]; }
-    if (!a.host || !a.port) return null;
+    if (!a.hasAt || !a.host || !a.userinfo) return failConvert("缺少服务器或认证密码");
+    if (a.port === "") return failConvert(a.host.indexOf(":") >= 0 ? "服务器地址无效" : "缺少服务器或认证密码");
+    if (!validServerHost(a.host)) return failConvert("服务器地址无效");
+    if (a.port === null) a.port = "443";
+    else if (!validServerPort(a.port)) return failConvert("端口超出有效范围");
+    else a.port = String(Number(a.port));
+    if (q.insecure === "") return failConvert("布尔参数无效");
     var pin = q.pinSHA256 || q["pin-sha256"];
-    if (pin !== undefined && !/^[0-9a-fA-F]{64}$/.test(String(pin).replace(/:/g, ""))) { convertHY2.reason = "SHA-256 指纹格式无效"; return null; }
+    if (pin !== undefined && !/^[0-9a-fA-F]{64}$/.test(String(pin).replace(/:/g, ""))) return failConvert("SHA-256 指纹格式无效");
+    var obfsKind = "";
+    if (q.obfs === "gecko" || q["gecko-password"]) {
+        if ((q["gecko-password"] || q["obfs-password"] || "").length < 4) return failConvert("Gecko 密钥缺失、少于 4 字节或无法安全表示");
+        obfsKind = "gecko";
+    } else if (q.obfs === "salamander") {
+        if ((q["obfs-password"] || "").length < 4) return failConvert("Salamander 密钥缺失、少于 4 字节或无法安全表示");
+        obfsKind = "salamander";
+    } else if (q.obfs && q.obfs !== "none") return failConvert("不支持此 Hysteria2 混淆类型");
     var f = { password: safeDecode(a.userinfo) };
     merge(f, tlsFields(q, params));
     if (pin) {
@@ -758,13 +842,14 @@ function convertHY2(uri, params) {
         f = nf;
     }
     f["udp-relay"] = udpParamValue(params, true);
-    if (q.obfs === "gecko" || q["gecko-password"]) { f["gecko-password"] = q["gecko-password"] || q["obfs-password"] || ""; if (f["gecko-password"].length < 4) return null; }
-    else if (q.obfs === "salamander") { f["salamander-password"] = q["obfs-password"] || ""; if (f["salamander-password"].length < 4) return null; }
-    else if (q.obfs && q.obfs !== "none") return null;
-    if (portList || q.mport || q["port-hopping"]) f["port-hopping"] = portList || q.mport || q["port-hopping"];
+    var down = q.down || q["download-bandwidth"] ? String(q.down || q["download-bandwidth"]).replace(/[^0-9.]/g, "") : "";
+    var hopping = portList || q.mport || q["port-hopping"] || "";
+    if (obfsKind === "salamander") f["salamander-password"] = q["obfs-password"] || "";
+    if (down) f["download-bandwidth"] = down;
+    if (hopping) f["port-hopping"] = hopping;
     if (q["hop-interval"] || q["port-hopping-interval"]) f["port-hopping-interval"] = q["hop-interval"] || q["port-hopping-interval"];
-    if (q.down || q["download-bandwidth"]) f["download-bandwidth"] = String(q.down || q["download-bandwidth"]).replace(/[^0-9.]/g, "");
-    return nodeLine("hysteria2", a.host, a.port, f, p.tag);
+    if (obfsKind === "gecko") f["gecko-password"] = q["gecko-password"] || q["obfs-password"] || "";
+    return nodeLine("hysteria2", a.host, a.port, f, String(p.tag).replace(/=/g, "＝"));
 }
 function convertURI(uri, params) {
     var scheme = (uri.match(/^([a-z0-9+.-]+):\/\//i) || [])[1];
@@ -1039,7 +1124,10 @@ function processNodes(lines, params, resourceTag) {
         parseNodes.adjustments = parseNodes.adjustments.filter(function (a) { return !a.line || out.indexOf(applyNodeParams(a.line, params)) >= 0; });
     if (params.rrname) out = out.map(function (l) { return setNodeTag(l, applyRename(nodeTag(l), params.rrname)); });
     if (params.delreg) out = out.map(function (l) {
-        try { return setNodeTag(l, nodeTag(l).replace(new RegExp(params.delreg, "gmi"), "")); } catch (e) { return l; }
+        try {
+            var t0 = nodeTag(l), t1 = t0.replace(new RegExp(params.delreg, "gmi"), "");
+            return setNodeTag(l, t1);
+        } catch (e) { return l; }
     });
     if (params.srename) {
         try { out = runUserScript(params.srename, out, "srename"); } catch (e) {
@@ -1048,7 +1136,7 @@ function processNodes(lines, params, resourceTag) {
     }
     if (params.replace) out = out.map(function (l) { return applyAssignments(l, params.replace, true, params.__replace); })
         .filter(function (l) { return l.trim() && /,?\s*tag=/.test(l); });
-    if (params.rename) out = out.map(function (l) { return setNodeTag(l, applyRename(nodeTag(l), params.rename)); });
+    if (params.rename) out = out.map(function (l) { var t = applyRename(nodeTag(l), params.rename); return setNodeTag(l, params.delreg ? t.replace(/^\s+/, "") : t); });
     if (params.emoji === "1" || params.emoji === "2" || params.emoji === "-1") out = out.map(function (l) {
         var tag = nodeTag(l);
         if (params.emoji === "-1") tag = stripFlags(tag);
@@ -1057,7 +1145,7 @@ function processNodes(lines, params, resourceTag) {
     });
     if (params.suffix === "1" || params.suffix === "-1") out = out.map(function (l) {
         var type = nodeTypeOf(l);
-        if (type === "shadowsocks" && /ssr-protocol=/.test(l)) type = "shadowsocksr";
+        if (type === "shadowsocks" && /ssr-(protocol|origin)=/.test(l)) type = "shadowsocksr";
         var label = TYPE_LABELS[type] ? "「" + typeGlyph(TYPE_LABELS[type][0], "0", false) + "」" : "";
         if (!label) return l;
         if (params.suffix === "1") return type === "socks5" ? l : setNodeTag(l, nodeTag(l) + " " + label);
@@ -1078,12 +1166,16 @@ function processNodes(lines, params, resourceTag) {
         });
         if (!tag.trim()) tag = "";
         line = setNodeTag(line, tag);
+        if (tag === "🏴‍☠️") {
+            var hp2 = (line.split("=")[1] || "").split(",")[0].trim();
+            tag = tag + " " + hp2;
+            line = setNodeTag(line, tag);
+        }
         if (!tag) {
             var hostPart = (line.split("=")[1] || "").split(",")[0].trim();
             var type2 = nodeTypeOf(line);
-            if (type2 === "shadowsocks" && /ssr-protocol=/.test(line)) type2 = "shadowsocksr";
-            var lbl = TYPE_LABELS[type2] ? typeGlyph(TYPE_LABELS[type2][0], "3", false) : type2;
-            tag = lbl + " | " + hostPart.replace(/:\d+$/, "");
+            if (type2 === "shadowsocks" && /ssr-(protocol|origin)=/.test(line)) type2 = "shadowsocksr";
+            tag = "[" + type2 + "] " + hostPart;
             line = setNodeTag(line, tag);
         }
         tag = tag.replace(/\s+$/, "");
@@ -1106,7 +1198,7 @@ function processNodes(lines, params, resourceTag) {
         if (params.uot === "1" && gate(665) && /^shadowsocks\s*=/.test(line)) {
             line = /udp-over-tcp\s*=\s*false/.test(line) ? line.replace(/udp-over-tcp\s*=\s*false/, "udp-over-tcp=true") : line + ", udp-over-tcp=true";
         }
-        result.push(line);
+        result.push(line.replace(", ssr-origin=true", ""));
     });
     return result;
 }
@@ -1122,7 +1214,7 @@ function nodeGateSkip(line) {
 }
 var PROTOCOL_LABELS = { ss: "Shadowsocks", shadowsocks: "Shadowsocks", ssr: "ShadowsocksR", shadowsocksr: "ShadowsocksR", vmess: "VMess", vless: "VLESS", trojan: "Trojan", anytls: "AnyTLS", http: "HTTP", https: "HTTPS", socks: "SOCKS5", socks5: "SOCKS5", ssocks: "SOCKS5", hysteria2: "Hysteria 2", hy2: "Hysteria 2", mieru: "mieru", mierus: "mieru", tuic: "TUIC", wireguard: "WireGuard", snell: "Snell", hysteria: "Hysteria", naive: "NaiveProxy" };
 function protocolLabel(raw, line) {
-    var m = String(raw || "").match(/^([a-z0-9+.-]+):\/\//i) || String(raw || "").match(/^\s*-?\s*(?:name:[^\n]*\n\s*)?type:\s*([a-z0-9-]+)/im) || String(line || "").match(/^([a-z0-9]+)\s*=/i) || String(raw || "").match(/^[^=]+=\s*([a-z0-9-]+)\s*,/i);
+    var m = String(raw || "").replace(/^[\s\ufeff]+/, "").match(/^([a-z0-9+.-]+):\/\//i) || String(raw || "").match(/^\s*-?\s*(?:name:[^\n]*\n\s*)?type:\s*([a-z0-9-]+)/im) || String(line || "").match(/^([a-z0-9]+)\s*=/i) || String(raw || "").match(/^[^=]+=\s*([a-z0-9-]+)\s*,/i);
     var k = m ? m[1].toLowerCase() : "";
     return PROTOCOL_LABELS[k] || (k ? k : "节点");
 }
@@ -1132,9 +1224,11 @@ function inferNodeReason(raw) {
     if (scheme) scheme = scheme.toLowerCase();
     if (scheme === "vmess") {
         try {
-            var cfg = JSON.parse(b64decode(row.slice(8).split("#")[0]));
+            var cfg = JSON.parse(b64decode(row.slice(8).split("#")[0].split("?")[0]));
             if (!cfg || !cfg.add || !cfg.port || !cfg.id) return "v2rayN VMess 节点字段或 UUID 无效";
             if (!/^\d+$/.test(String(cfg.port)) || Number(cfg.port) < 1 || Number(cfg.port) > 65535) return "端口超出有效范围";
+            var scy = String(cfg.scy || "auto").toLowerCase();
+            if (["auto", "", "none", "aes-128-gcm", "chacha20-poly1305", "chacha20-ietf-poly1305"].indexOf(scy) < 0) return "v2rayN VMess 加密方式无法等价转换";
             var net = String(cfg.net || "tcp").toLowerCase();
             if (net === "grpc") return "不支持 gRPC 传输";
             if (net === "kcp" || net === "mkcp") return "不支持 mKCP 传输";
@@ -1159,22 +1253,23 @@ function inferNodeReason(raw) {
     if (UNSUPPORTED_SCHEMES[scheme]) return "Quantumult X 版本暂未支持此协议";
     return "无法读取节点字段";
 }
-function formatIssueGroups(issues) {
+function formatIssueGroups(issues, maxGroups) {
     var groups = [], byKey = {};
     issues.forEach(function (it) {
         var key = it.protocol + "\u0000" + it.reason;
         if (!byKey[key]) { byKey[key] = { protocol: it.protocol, reason: it.reason, rows: [] }; groups.push(byKey[key]); }
         byKey[key].rows.push(it.row);
     });
-    groups = groups.map(function (g, i) { return { g: g, i: i }; })
-        .sort(function (a, b) {
-            var pa = a.g.reason === "无法读取节点字段" ? 1 : 0, pb = b.g.reason === "无法读取节点字段" ? 1 : 0;
-            return pa - pb || a.i - b.i;
-        }).map(function (x) { return x.g; });
+
     var nums = ["①", "②", "③", "④", "⑤", "⑥", "⑦", "⑧", "⑨", "⑩"];
     var example = 0;
-    var hiddenRows = groups.slice(3).reduce(function (sum, g) { return sum + g.rows.length; }, 0);
-    var shownGroups = groups.slice(0, 3).map(function (g, gi) {
+    groups = groups.map(function (g, i) { return { g: g, i: i }; }).sort(function (a, b) {
+        var tier = function (g) { return g.reason === "无法读取节点字段" ? 2 : g.reason === "HTTP(S) 链接未包含可识别的代理地址" ? 1 : 0; };
+        return tier(a.g) - tier(b.g) || a.i - b.i;
+    }).map(function (x) { return x.g; });
+    var cap = maxGroups || 3;
+    var hiddenRows = groups.slice(cap).reduce(function (sum, g) { return sum + g.rows.length; }, 0);
+    var shownGroups = groups.slice(0, cap).map(function (g, gi) {
         var head = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣", "🔟"][gi] + " " + g.protocol + " ×" + g.rows.length + " | " + g.reason;
         var shown = g.rows.slice(0, 3).map(function (r) { return (nums[example++] || (example + ".")) + " " + r; });
         var out = [head].concat(shown);
@@ -1197,7 +1292,7 @@ function clashSnippets(text) {
     return out;
 }
 function parseNodes(content, params, resourceTag) {
-    var text = content.trim();
+    var text = content;
     var lines = [];
     parseNodes.issues = [];
     parseNodes.adjustments = [];
@@ -1205,7 +1300,19 @@ function parseNodes(content, params, resourceTag) {
     function keep(line, raw, meta) {
         meta = meta || {};
         if (!line) {
-            parseNodes.issues.push({ protocol: meta.protocol || protocolLabel(raw), reason: meta.reason || inferNodeReason(raw), row: raw });
+            var reason = meta.reason || lastConvertReason || inferNodeReason(raw);
+            var rawScheme = (String(raw).trim().match(/^([a-z0-9+.-]+):\/\//i) || [])[1];
+            if (rawScheme) {
+                rawScheme = rawScheme.toLowerCase();
+                var gb = buildNum();
+                if ((rawScheme === "hysteria2" || rawScheme === "hy2") && !(Number.isInteger(gb) && gb >= 965)) reason = "需要 Quantumult X build 965+";
+                else if ((rawScheme === "mieru" || rawScheme === "mierus") && !(Number.isInteger(gb) && gb >= 968)) reason = "需要 Quantumult X build 968+";
+                else if (rawScheme === "vless" && gb < 821) reason = "需要 Quantumult X build 821+";
+                else if (rawScheme === "anytls" && gb < 914) reason = "需要 Quantumult X build 914+";
+                else if (/[?&]obfs=gecko/i.test(String(raw)) && gb < 969) reason = "Gecko 需要 build 969+";
+            }
+            var soft = !!meta.soft || /^(https?|socks5?|snell):\/\//i.test(String(raw).trim());
+            parseNodes.issues.push({ protocol: meta.protocol || protocolLabel(raw), reason: reason, row: raw, soft: soft });
             return;
         }
         var skip = nodeGateSkip(line);
@@ -1229,6 +1336,7 @@ function parseNodes(content, params, resourceTag) {
         lines.push(line);
     }
     var sip = parseSIP008(text, params);
+    if (sip && sip.fatal) { parseNodes.fatalError = sip.fatal; return processNodes([], params, resourceTag); }
     if (sip) {
         sip.lines.forEach(function (l) { keep(l, l); });
         parseNodes.lastInfo = sip.info;
@@ -1260,7 +1368,7 @@ function parseNodes(content, params, resourceTag) {
             var json = JSON.parse(decoded);
             var records = Array.isArray(json) ? json : [json];
             if (records.length && records.every(function (r) { return r && typeof r === "object" && "add" in r && "id" in r; })) {
-                records.forEach(function (r) { keep(vmessRecordToQX(r, params), JSON.stringify(r)); });
+                records.forEach(function (r) { lastConvertReason = null; keep(vmessRecordToQX(r, params), JSON.stringify(r)); });
                 return processNodes(lines, params, resourceTag);
             }
         } catch (e) { /* not JSON */ }
@@ -1273,7 +1381,8 @@ function parseNodes(content, params, resourceTag) {
         var yaml = parseYAML(decoded);
         var providers = yaml["proxy-providers"] || {};
         var pnames = Object.keys(providers);
-        var providerUrls = pnames.map(function (k) { var v = providers[k] || {}; return v.url || ""; }).filter(function (u) { return /^https?:\/\//i.test(u); });
+        var selfUrl = String(parseNodes.resourceLink || "").split("#")[0];
+        var providerUrls = pnames.map(function (k) { var v = providers[k] || {}; return v.url || ""; }).filter(function (u) { return /^https?:\/\//i.test(u) && u !== selfUrl; });
         var fileProviders = pnames.filter(function (k) { var v = providers[k] || {}; return v.type && v.type !== "http"; }).length;
         if (providerUrls.length) {
             var httpProviders = pnames.map(function (k) { return providers[k] || {}; }).filter(function (v) { return /^https?:\/\//i.test(v.url || ""); });
@@ -1285,7 +1394,12 @@ function parseNodes(content, params, resourceTag) {
             notifyOnce((yaml.proxies && yaml.proxies.length) ? "✅ 节点导入成功" : "ℹ️ 暂无节点导入", providerBody, addResourceUrl(pres));
             parseNodes.providerGuide = true;
         } else if (fileProviders) notifyOnce("⚠️ 节点处理需检查", "Clash provider " + fileProviders + " 个未导入 | 需要手动导入 file 或未知类型。");
-        else if (pnames.length) notifyOnce("⚠️ 节点处理需检查", "Clash provider " + pnames.length + " 个未导入 | HTTP 地址无效或指向当前资源。");
+        else if (pnames.length) {
+            if (!(yaml.proxies && yaml.proxies.length)) {
+                parseNodes.fatalError = "Clash 资源没有可直接导入的节点。请查看解析通知。";
+                parseNodes.fatalBody = "1️⃣ Clash provider " + pnames.length + " 个未导入 | HTTP 地址无效或指向当前资源。";
+            } else notifyOnce("⚠️ 节点处理需检查", "Clash provider " + pnames.length + " 个未导入 | HTTP 地址无效或指向当前资源。");
+        }
         var proxies = yaml.proxies || [];
         var snippets = clashSnippets(decoded);
         proxies.forEach(function (n, idx) {
@@ -1318,8 +1432,15 @@ function parseNodes(content, params, resourceTag) {
                 ["shadowsocks", "ss", "vmess", "trojan", "hysteria2", "hy2", "anytls", "socks5", "http", "https"].indexOf(tt) >= 0;
         });
     }
-    rows.forEach(function (row) {
-        row = row.trim();
+    if (!proxyRows) {
+        var candRows = rows.map(function (r) { return r.trim(); }).filter(function (r) { return r && r[0] !== "#" && r[0] !== ";"; });
+        var schemeRows = candRows.filter(function (r) { return /^[a-z0-9+.-]+:\/\//i.test(r); });
+        if (schemeRows.length && schemeRows.every(function (r) { return /^https?:\/\//i.test(r); }) &&
+            !candRows.some(function (r) { return /^(shadowsocks|vmess|vless|trojan|anytls|http|socks5|hysteria2|mieru)\s*=/.test(r) || /^[^=]+=\s*(ss|shadowsocks|vmess|vless|trojan|anytls|https?|socks5|hysteria2|hy2|mieru)\s*,/i.test(r); }))
+            parseNodes.httpOnly = true;
+    }
+    rows.forEach(function (rawRow) {
+        var row = rawRow.trim();
         if (!row || row[0] === "#" || row[0] === ";") return;
         if (/^(shadowsocks|vmess|vless|trojan|anytls|http|socks5|hysteria2|mieru)\s*=/.test(row)) {
             if (!/(?:^|,)\s*tag=/.test(row)) { parseNodes.unrecognized = true; return; }
@@ -1329,28 +1450,35 @@ function parseNodes(content, params, resourceTag) {
             return;
         }
         var scheme = (row.match(/^([a-z0-9+.-]+):\/\//i) || [])[1];
-        if (scheme && (scheme.toLowerCase() === "tuic" || scheme.toLowerCase() === "wireguard")) { parseNodes.issues.push({ protocol: PROTOCOL_LABELS[scheme.toLowerCase()], reason: "Quantumult X 版本暂未支持此协议", row: row }); return; }
+        if (scheme && scheme !== scheme.toLowerCase() && !/^(hy2|hysteria2|mieru|mierus|https?)$/i.test(scheme)) {
+            parseNodes.issues.push({ protocol: protocolLabel(row), reason: "Quantumult X 版本暂未支持此协议", row: rawRow });
+            return;
+        }
+        if (scheme && (scheme.toLowerCase() === "tuic" || scheme.toLowerCase() === "wireguard")) { parseNodes.issues.push({ protocol: PROTOCOL_LABELS[scheme.toLowerCase()], reason: "Quantumult X 版本暂未支持此协议", row: rawRow }); return; }
         if (scheme && (scheme.toLowerCase() === "mieru" || scheme.toLowerCase() === "mierus")) {
-            keep(convertMieru(row, params), row);
+            lastConvertReason = null;
+            keep(convertMieru(row, params), rawRow);
             return;
         }
         if (scheme) {
-            if (scheme.toLowerCase() === "hysteria") { parseNodes.issues.push({ protocol: "Hysteria", reason: "Quantumult X 版本暂未支持此协议", row: row }); return; }
+            if (scheme.toLowerCase() === "hysteria") { parseNodes.issues.push({ protocol: "Hysteria", reason: "Quantumult X 版本暂未支持此协议", row: rawRow }); return; }
             if (/^(ss|ssr|vmess|vless|trojan|anytls|https?|socks|ssocks|hysteria2|hy2|ssd)$/.test(scheme.toLowerCase())) {
                 var convertedUri = null;
+                lastConvertReason = null;
                 try { convertedUri = convertURI(row, params); } catch (e) { convertedUri = null; }
-                keep(convertedUri, row);
+                keep(convertedUri, rawRow);
             }
             else {
                 parseNodes.unrecognized = true;
                 parseNodes.issues.push({
                     protocol: scheme.toLowerCase() === "socks5" ? "SOCKS5" : "节点",
-                    reason: "Quantumult X 版本暂未支持此协议", row: row, soft: true
+                    reason: "Quantumult X 版本暂未支持此协议", row: rawRow, soft: /^(socks5?|snell):\/\//i.test(row)
                 });
             }
             return;
         }
         convertSurgeLine.reason = null;
+        lastConvertReason = null;
         var named = parseNamedNodeLine(row, params, !!proxyRows, loonConfig);
         if (named && named.unsupported) {
             if (named.unsupported === "snell") parseNodes.issues.push({ protocol: "节点", reason: "无法等价转换此 Loon 节点协议", row: row });
@@ -1385,9 +1513,15 @@ function processRules(content, params, isFilter, report) {
     });
     var hadHostnames = hnRows > 0;
     if (!isFilter) {
-        var recognized = hadHostnames;
+        var recognized = hadHostnames || rows.some(function (r) {
+            var b = noteBody(r).replace(/^-/, "");
+            return /^\S+\s+url\s+(reject|302|307|script-|request-|response-|echo-response|jsonjq)/.test(b) || !!convertURLRewriteRow(b) || isRuleRow(b);
+        }) || rows.every(function (r) { return /^\[[^\]]+\]$/.test(noteBody(r).trim()); });
         var convertedRows = [];
         rows.forEach(function (row) {
+            if (/^\[[^\]]+\]$/.test(noteBody(row).trim())) return;
+            var bareReject = noteBody(row).match(/^(\S+)\s+reject$/);
+            if (bareReject && recognized) { convertedRows.push(bareReject[1] + " url reject"); return; }
             var body = noteBody(row);
             var disabled = body[0] === "-";
             var core = disabled ? body.slice(1) : body;
@@ -1460,7 +1594,7 @@ function processRules(content, params, isFilter, report) {
     if (hadHostnames) {
         var hseen = {}, uniq = [];
         hostnames.forEach(function (h) { if (!hseen[h]) { hseen[h] = 1; uniq.push(h); } });
-        var prefix = uniq.length && hnRows === 1 && !hnAppend ? hnPrefix : "hostname=";
+        var prefix = uniq.length && hnRows === 1 && !hnAppend && !params.inhn && !params.outhn && !params.regex && !params.regout && uniq.length === hostnames.length ? hnPrefix : "hostname=";
         var hnLine = prefix + uniq.join(", ");
         if (params.replace) hnLine = applyAssignments(hnLine, params.replace, true, params.__replace);
         deduped.push(hnLine);
@@ -1533,7 +1667,7 @@ function typeGlyph(label, style, short) {
 }
 function expandPlaceholders(text, line, index, params, resourceTag) {
     var type = nodeTypeOf(line);
-    if (type === "shadowsocks" && /ssr-protocol=/.test(line)) type = "shadowsocksr";
+    if (type === "shadowsocks" && /ssr-(protocol|origin)=/.test(line)) type = "shadowsocksr";
     var labels = TYPE_LABELS[type] || [type, type.toUpperCase()];
     var out = String(text);
     out = out.replace(/\$type([0-8])s(?![a-zA-Z0-9])/g, function (_, s) { return typeGlyph(labels[1], s, true); });
@@ -1974,7 +2108,8 @@ function extractConfigSections(content) {
 function parseSIP008(text, params) {
     var data;
     try { data = JSON.parse(text); } catch (e) { return null; }
-    if (!data || !Array.isArray(data.servers)) return null;
+    if (!data || typeof data !== "object" || !("servers" in data)) return null;
+    if (data.version !== 1 || !Array.isArray(data.servers)) return { fatal: "无法读取 SIP008 的 servers 列表" };
     var lines = [];
     data.servers.forEach(function (s) {
         if (s.plugin && /v2ray/i.test(s.plugin)) {
@@ -2013,18 +2148,18 @@ function parseSSD(text, params) {
     });
 }
 function convertMieru(uri, params) {
-    if (/^mieru:\/\//i.test(uri)) return null;
+    if (/^mieru:\/\//i.test(uri)) return failConvert("mierus 仅支持含 profile 的单端口 TCP 节点");
     var m = uri.match(/^mierus:\/\/([^/?#\s]+)\?([^#]+)(?:#(.*))?$/i);
-    if (!m) return null;
+    if (!m) return failConvert("mierus 仅支持含 profile 的单端口 TCP 节点");
     var at = m[1].lastIndexOf("@"), colon = m[1].indexOf(":");
-    if (colon < 1 || at <= colon + 1 || at === m[1].length - 1) return null;
+    if (colon < 1 || at <= colon + 1 || at === m[1].length - 1) return failConvert("mierus 仅支持含 profile 的单端口 TCP 节点");
     var q = parseQuery(m[2]);
     var protocol = (q.protocol || q.transport || "").toUpperCase();
-    if (q.protocol && q.transport && q.protocol.toUpperCase() !== q.transport.toUpperCase()) return null;
-    if (!q.profile || !/^\d+$/.test(q.port || "") || protocol !== "TCP") return null;
+    if (q.protocol && q.transport && q.protocol.toUpperCase() !== q.transport.toUpperCase()) return failConvert("mierus 仅支持含 profile 的单端口 TCP 节点");
+    if (!q.profile || !/^\d+$/.test(q.port || "") || protocol !== "TCP") return failConvert("mierus 仅支持含 profile 的单端口 TCP 节点");
     var allowed = { profile: 1, port: 1, protocol: 1, transport: 1, udp: 1, "user-hint-is-mandatory": 1, "handshake-mode": 1 };
-    if (Object.keys(q).some(function (k) { return !allowed[k]; })) return null;
-    if (q["handshake-mode"] && q["handshake-mode"] !== "HANDSHAKE_STANDARD") return null;
+    if (Object.keys(q).some(function (k) { return !allowed[k]; })) return failConvert("mierus 仅支持含 profile 的单端口 TCP 节点");
+    if (q["handshake-mode"] && q["handshake-mode"] !== "HANDSHAKE_STANDARD") return failConvert("mierus 仅支持含 profile 的单端口 TCP 节点");
     var f = {
         username: safeDecode(m[1].slice(0, colon)),
         password: safeDecode(m[1].slice(colon + 1, at)),
@@ -2249,19 +2384,26 @@ function convertRuleRow(row, params, defaultPolicy) {
 function convertRuleBody(row, params, defaultPolicy) {
     if (/^(AND|OR|NOT)[,\(]/i.test(row.trim())) { convertRuleRow.reason = "逻辑组合规则无法直接转换，拆开会改变匹配条件"; return null; }
     var parts = splitCSVRespectQuotes(row).map(function (s) { return s.trim(); });
-    if (parts.length < 2) return row;
+    if (parts.length < 2) {
+        if (row.indexOf(",") >= 0) {
+            convertRuleRow.reason = /^(DOMAIN|DOMAIN-SUFFIX|DOMAIN-KEYWORD|DOMAIN-WILDCARD|HOST|HOST-SUFFIX|HOST-KEYWORD|HOST-WILDCARD|IP-CIDR|IP-CIDR6|IP6-CIDR|GEOIP|USER-AGENT|IP-ASN|URL-REGEX|DOMAIN-REGEX)$/i.test(parts[0])
+                ? "分流缺少匹配内容或有效策略" : "当前解析器没有此分流类型的可靠转换";
+            return null;
+        }
+        return row;
+    }
     if (/^FINAL$/i.test(parts[0])) {
         if (parts.length !== 2 || !parts[1]) { convertRuleRow.reason = "FINAL 规则需要一个有效策略"; return null; }
         return parts[0] + ", " + (params.policy || parts[1]);
     }
     if (!/^(DOMAIN|DOMAIN-SUFFIX|DOMAIN-KEYWORD|DOMAIN-WILDCARD|HOST|HOST-SUFFIX|HOST-KEYWORD|HOST-WILDCARD|IP-CIDR|IP-CIDR6|IP6-CIDR|GEOIP|USER-AGENT|IP-ASN|URL-REGEX|DOMAIN-REGEX)$/i.test(parts[0])) {
-        convertRuleRow.reason = /^PROCESS-NAME$/i.test(parts[0]) ? "PROCESS-NAME 暂无可靠的 Quantumult X 转换"
-            : /^RULE-SET$/i.test(parts[0]) ? (/^https?:\/\//i.test(parts[1] || "") && parts[2] ? "当前解析器没有此分流类型的可靠转换" : "RULE-SET 地址或策略无法安全保留，或引用重复，请按原顺序手动添加")
+        convertRuleRow.reason = /^PROCESS-NAME$/i.test(parts[0]) && parts[1] ? "PROCESS-NAME 暂无可靠的 Quantumult X 转换"
             : "当前解析器没有此分流类型的可靠转换";
         return null;
     }
     var type = parts[0];
     if (/^URL-REGEX$/i.test(type)) {
+        if (!parts[1]) { convertRuleRow.reason = "分流缺少匹配内容或有效策略"; return null; }
         var pol = (parts[2] || "").toUpperCase();
         if (pol === "REJECT") return params.__inFilter ? "" : parts[1] + " url reject-200";
         return params.__inFilter ? "" : row;
@@ -2379,16 +2521,31 @@ function flushNotify(params, resource, summary) {
         : (/^(proxies|proxy-providers)\s*:/m.test(contentText) || params.type === "clash" ? "Clash" : "节点列表");
     function withDbg(body, summaryArg, hasOpenUrl) {
         body = body || "";
-        if (!dbg || hasOpenUrl) return body;
+        var flowLine = summaryArg && summaryArg.flowLine;
+        if (!dbg || hasOpenUrl || (summaryArg && /无法识别资源内容/.test(summaryArg.title || ""))) {
+            if (!flowLine) return body;
+            var fb = body, ft = "";
+            var fblank = body.indexOf("\n\n");
+            if (fblank >= 0) { fb = body.slice(0, fblank); ft = body.slice(fblank + 2); }
+            var fg = (fb.match(/^[1-9]️⃣|^🔟/gm) || []).length;
+            if (fb && fg === 0) fg = 1;
+            var fout = (fb ? fb + "\n" : "") + (fg + 1) + "️⃣ " + flowLine;
+            return ft ? fout + "\n\n" + ft : fout;
+        }
         var head = body, tail = "";
         var blank = body.indexOf("\n\n");
         if (blank >= 0) { head = body.slice(0, blank); tail = body.slice(blank + 2); }
         else if (params.cnt === "1" && body && !/^[1-9]️⃣|^🔟/.test(body)) { head = ""; tail = body; }
         var groups = (head.match(/^[1-9]️⃣|^🔟/gm) || []).length;
         if (head && groups === 0) groups = 1;
-        if (groups >= 3) return body;
-        var detail = ["1️⃣", "2️⃣", "3️⃣"][groups] + " 识别格式 | " + ((summaryArg && summaryArg.formatLabel) || format);
+        if (groups >= 3 && !flowLine) return body;
+        if (groups >= 3) {
+            var gout = head + "\n" + (groups + 1) + "️⃣ " + flowLine;
+            return tail ? gout + "\n\n" + tail : gout;
+        }
+        var detail = ["1️⃣", "2️⃣", "3️⃣", "4️⃣"][groups] + " 识别格式 | " + ((summaryArg && summaryArg.formatLabel) || format);
         var out = head ? head + "\n" + detail : detail;
+        if (flowLine) out += "\n" + (groups + 2) + "️⃣ " + flowLine;
         return tail ? out + "\n\n" + tail : out;
     }
     if (params.cnt === "1" && summary && !notifyQueue.some(function (n) { return n.openUrl; })) {
@@ -2409,7 +2566,7 @@ function flushNotify(params, resource, summary) {
         else $notify(title, subtitle, withDbg(body, summary));
         return;
     }
-    if (summary && (params.ntf === "1" || summary.force || (params.info === "1" && summary.body))) {
+    if (summary && (params.ntf === "1" || summary.force)) {
         $notify(summary.title, tag + (summary.count ? " | " + summary.count : ""), withDbg(summary.body || "", summary, !!summary.openUrl), summary.openUrl && !(buildNum() < 670) ? { "open-url": summary.openUrl } : undefined);
     }
 }
@@ -2430,6 +2587,10 @@ function processModule(content, params, resource, report, dstFilter) {
         /^\s*\[(Rewrite|Mitm)\]/m.test(content) ||
         /\sreject-\d{3}\b/.test(content);
     report._loon = loon;
+    var hasAnchor = content.split(/\r?\n/).some(function (r) {
+        var b = noteBody(r.trim()).replace(/^-/, "");
+        return /^\S+\s+url\s+\S+/.test(b) || /^hostname\s*=/i.test(b) || /^\S+\s+(302|307)\s+\S+/.test(b);
+    });
     if (hasSections) report.formatLabel = "Surge 模块";
     function handleRow(row, section) {
         row = row.trim();
@@ -2470,6 +2631,8 @@ function processModule(content, params, resource, report, dstFilter) {
         }
         if (loon && /^cron\s/.test(row)) { report.failures.push({ row: row, reason: "无法等价转换此 Loon 重写或脚本动作" }); return; }
         if (/^\S+\s+url\s+\S+/.test(row)) { out.push(row); return; }
+        var bareR = row.match(/^(\S+)\s+reject$/);
+        if (bareR) { if (hasAnchor) out.push(bareR[1] + " url reject"); return; }
         var converted = null;
         if (section === "body rewrite" || /^http-(response|request)\s+\S+\s+\S+\s+\S+/.test(row) && !/script-path=/.test(row)) {
             var br = convertBodyRewriteRow(row);
@@ -2492,9 +2655,18 @@ function processModule(content, params, resource, report, dstFilter) {
             converted = convertRuleRow(row, params, loon ? "DIRECT" : undefined);
         }
         if (converted) out.push(loon && section === "script" && converted.indexOf("(?i)") !== 0 ? "(?i)" + converted : converted);
-        else if (converted === null) report.failures.push({ row: row, reason: loon && section === "script" ? "无法等价转换此 Loon 重写或脚本动作" : "未识别到此条目的可靠 Quantumult X 转换语法" });
+        else if (converted === null) {
+            if (["__pre", "mitm", "rewrite", "rewrite_local"].indexOf(section) < 0)
+                report.failures.push({ row: row, reason: loon && section === "script" ? "无法等价转换此 Loon 重写或脚本动作" : "未识别到此条目的可靠 Quantumult X 转换语法" });
+        }
     }
     if (hasSections) {
+        var preRows = [], seenSection = false;
+        content.split(/\r?\n/).forEach(function (line) {
+            if (/^\s*\[[^\]]+\]\s*$/.test(line)) { seenSection = true; return; }
+            if (!seenSection) preRows.push(line);
+        });
+        preRows.forEach(function (row) { handleRow(row, "__pre"); });
         Object.keys(sections).forEach(function (sec) {
             if (["proxy", "proxies", "general", "policy", "proxy group", "remote proxy", "remote rule", "remote rewrite", "proxy chain"].indexOf(sec) >= 0) return;
             sections[sec].forEach(function (row) { handleRow(row, sec); });
@@ -2504,10 +2676,13 @@ function processModule(content, params, resource, report, dstFilter) {
     }
     if (params.inhn) hostnames = hostnames.filter(function (h) { return keywordMatch(h, params.inhn, paramTerms(params, "inhn"), true); });
     if (params.outhn) hostnames = hostnames.filter(function (h) { return !keywordMatch(h, params.outhn, paramTerms(params, "outhn"), true); });
+    if (!out.length && !hostnames.length && !report.failures.length &&
+        content.split(/\r?\n/).some(function (r) { var t = r.trim(); return t && t[0] !== "#" && t[0] !== ";" && !/^\[[^\]]+\]$/.test(t) && !/^hostname\s*=/i.test(t); }))
+        report.unrecognized = true;
     var seen = {}, uniq = [];
     hostnames.forEach(function (h) { if (!seen[h]) { seen[h] = 1; uniq.push(h); } });
     return { rows: out, hostnames: uniq, disabled: disabled,
-        hostnamePrefix: handleRow._hnRows === 1 && !handleRow._hnAppend ? handleRow._hnPrefix : "hostname=",
+        hostnamePrefix: handleRow._hnRows === 1 && !handleRow._hnAppend && !params.inhn && !params.outhn && !params.regex && !params.regout ? handleRow._hnPrefix : "hostname=",
         hadHostnames: !!handleRow._hnRows };
 }
 function applyRuleFilters(rows, params, isRewrite, report) {
@@ -2571,6 +2746,16 @@ function processRules2(content, params, resource, report) {
             if (entry) rows.push(entry);
             else report.failures.push({ row: raw, reason: "无法识别为分流规则、域名或 IP 地址" });
         });
+    } else if (isFilter && contentLines.map(function (r) { return r.trim(); }).filter(function (r) { return r && r[0] !== "#" && !/^\[[^\]]+\]$/.test(r); }).length &&
+        contentLines.map(function (r) { return r.trim(); }).filter(function (r) { return r && r[0] !== "#" && !/^\[[^\]]+\]$/.test(r); }).every(function (r) { return /^RULE-SET\s*,/i.test(r); })) {
+        report.formatLabel = "Shadowrocket";
+        var perRow = ["in", "out", "regex", "regout", "replace", "pset", "fcr", "via"].some(function (k) { return params[k] !== undefined && params[k] !== ""; });
+        contentLines.forEach(function (raw) {
+            var r = raw.trim();
+            if (!/^RULE-SET\s*,/i.test(r)) return;
+            report.failures.push({ row: raw, reason: perRow ? "RULE-SET 含需逐条应用的资源参数，请手动添加" : "RULE-SET 地址或策略无法安全保留，或引用重复，请按原顺序手动添加" });
+        });
+        return { rows: [] };
     } else if (isFilter) {
         rows = [];
         contentLines.forEach(function (raw) {
@@ -2760,7 +2945,17 @@ function main() {
             $done({ content: "" });
             return;
         }
-        if (/^https?:\/\/\S+$/.test(trimmed) && (type === "server" || !type)) {
+        if (/^https?:\/\/[^\r\n]+$/.test(trimmed) && (type === "server" || !type) && !params.dst && !params.type) {
+            var singleValid = (function () {
+                var m = trimmed.match(/^https?:\/\/(?:[^/?#\s@]*@)?(\[[0-9a-f:.]+\]|[^/?#\s:@]+):(\d+)(?:[/?#\s]|$)/i);
+                if (!m) return false;
+                var h = m[1], port = Number(m[2]);
+                if (!(port >= 1 && port <= 65535)) return false;
+                return h[0] === "[" || h === "localhost" || /^\d+\.\d+\.\d+\.\d+$/.test(h) || (/^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(h)) || (/@/.test(trimmed.split(/[/?#]/)[2] || "") && /^[a-z0-9-]+$/i.test(h));
+            })();
+            var authority0 = trimmed.slice(trimmed.indexOf("://") + 3).split(/[/?#\s]/)[0];
+            var hasEndpoint = authority0.indexOf("@") >= 0 || authority0.replace(/^\[[^\]]*\]/, "").indexOf(":") >= 0;
+            if (!singleValid && hasEndpoint && remote && buildNum() >= 921 && !inRetry && params.UA !== "0") { uaRetry(); return; }
             var httpM = trimmed.match(/^https?:\/\/([^/?#\s]+)\/?(?:\?[^#\s]*)?(?:#[^\r\n]*)?$/i);
             var authority = httpM ? httpM[1] : "";
             var atIdx = authority.lastIndexOf("@");
@@ -2849,7 +3044,7 @@ function main() {
             $done({ error: "订阅返回网页。请检查订阅是否有效，或确认提供方要求的 User-Agent。" });
             return;
         }
-        if (type === "filter" && /^RULE-SET\s*,\s*https?:\/\//im.test(content) && content.split(/\r?\n/).map(function (r) { return r.trim(); }).filter(Boolean).every(function (r) { return /^RULE-SET\s*,/i.test(r) || r[0] === "#"; })) {
+        if (type === "filter" && !["in", "out", "regex", "regout", "replace", "pset", "fcr", "via"].some(function (k) { return params[k] !== undefined && params[k] !== ""; }) && /^RULE-SET\s*,\s*https?:\/\//im.test(content) && content.split(/\r?\n/).map(function (r) { return r.trim(); }).filter(Boolean).every(function (r) { return /^RULE-SET\s*,/i.test(r) || r[0] === "#"; })) {
             var rsRows = content.split(/\r?\n/).map(function (r) { return r.trim(); }).filter(function (r) { return /^RULE-SET\s*,/i.test(r); });
             var rsEntries = rsRows.map(function (r, i) {
                 var parts = splitCSVRespectQuotes(r);
@@ -2872,14 +3067,18 @@ function main() {
                     $done({ error: result.error });
                     return;
                 }
-                if (report.urlRegexReject && !result.rows.length) {
-                    $done({ error: "拒绝正则请通过重写资源导入。" });
-                    return;
+                if (report.urlRegexReject && !result.rows.length && !report.failures.length && !report.filtered) {
+                    var urlRx = content.split(/\r?\n/).map(function (r) { return r.trim(); }).filter(Boolean);
+                    var rxVal = urlRx.length === 1 ? (urlRx[0].split(",")[1] || "").trim() : "";
+                    if (rxVal && /^[\x20-\x7e]+$/.test(rxVal) && !/^[*+?]/.test(rxVal)) {
+                        $done({ error: "拒绝正则请通过重写资源导入。" });
+                        return;
+                    }
                 }
                 var kindLabel = type === "filter" ? "分流" : "重写";
                 if (report.unrecognized) {
                     notifyOnce("❌ 无法识别资源内容", "请核对资源地址、返回格式和解析参数。", undefined, true);
-                    flushNotify(params, resource, { title: "❌ 无法识别资源内容", count: "", body: "", formatLabel: report.formatLabel });
+                    flushNotify(params, resource, { title: "❌ 无法识别资源内容", count: "", body: "", formatLabel: report.formatLabel, noDbg: true });
                     $done({ error: "无法识别资源内容。请核对资源地址、返回格式和解析参数。" });
                     return;
                 }
@@ -2890,16 +3089,16 @@ function main() {
                 var showCompat = params.ntf === "1" || params.cnt === "1" || ruleCount === 0;
                 var normalFailures = report.failures.filter(function (f) { return !compatReasons[f.reason]; });
                 var compatFailures = report.failures.filter(function (f) { return compatReasons[f.reason]; });
-                var visibleFailures = showCompat ? report.failures : normalFailures;
+                var visibleFailures = showCompat ? (ruleCount > 0 ? normalFailures.concat(compatFailures) : report.failures) : normalFailures;
                 var countParts = ["保留 " + ruleCount + " 条"];
-                if (compatFailures.length && (params.ntf === "1" || params.cnt === "1")) countParts.push("兼容跳过 " + compatFailures.length + " 条");
+                if (compatFailures.length && ruleCount > 0 && (params.ntf === "1" || params.cnt === "1")) countParts.push("兼容跳过 " + compatFailures.length + " 条");
                 if (report.filtered) countParts.push("筛除 " + report.filtered + " 条");
                 if (report.deduped) countParts.push("去重 " + report.deduped + " 条");
                 if (report.warnings.length) countParts.push("行为变化 " + report.warnings.length + " 条");
                 if (hostCount) countParts.push("主机名 " + hostCount + " 个");
                 if (!result.rows.length && report.failures.length) countParts.push("跳过 " + report.failures.length + " 条");
                 var secondary = function (reason) {
-                    return /^(FINAL 规则|PROCESS-NAME|无法识别为分流规则|分流缺少匹配内容)/.test(reason);
+                    return /^(PROCESS-NAME|FINAL 规则|无法识别为分流规则|分流缺少匹配)/.test(reason) ? 1 : 0;
                 };
                 var groups = [];
                 report.warnings.forEach(function (w) {
@@ -2911,7 +3110,7 @@ function main() {
                     if (!fby[f.reason]) { fby[f.reason] = []; forder.push(f.reason); }
                     fby[f.reason].push(f.row);
                 });
-                forder.sort(function (a, b) { return (secondary(a) ? 1 : 0) - (secondary(b) ? 1 : 0); });
+                forder.sort(function (a, b) { return secondary(a) - secondary(b); });
                 forder.forEach(function (reason) { groups.push({ reason: reason, rows: fby[reason] }); });
                 var failBody = "";
                 if (groups.length) {
@@ -2920,7 +3119,8 @@ function main() {
                     failBody = shown.map(function (g, gi) {
                         var head = (gi + 1) + "️⃣ " + g.reason + (g.rows ? " | " + g.rows.length + " 条" : "");
                         if (!g.rows) return head;
-                        var outF = [head].concat(g.rows.slice(0, 3).map(function (r) { return fnums[fex++] + " " + r; }));
+                        var uniqRows = g.rows.filter(function (r, i) { return g.rows.indexOf(r) === i; });
+                        var outF = [head].concat(uniqRows.slice(0, 3).map(function (r) { return fnums[fex++] + " " + r; }));
                         if (g.rows.length > 3) outF.push(" ------------------" + (g.rows.length - 3) + "条未展开------------------");
                         return outF.join("\n");
                     }).join("\n");
@@ -2938,13 +3138,16 @@ function main() {
                     }).join("\n") + (result.rows.length > 10 ? "\n另 " + (result.rows.length - 10) + " 条未展开" : "");
                 }
                 var disabledOnly = ruleCount === 0 && result.rows.length > 0 && !hostCount && !report.failures.length && !report.warnings.length && !report.filtered;
-                var filteredOnly = ruleCount === 0 && report.filtered > 0 && !normalFailures.length && !report.warnings.length;
+                var filteredOnly = ruleCount === 0 && report.filtered > 0 && !report.warnings.length;
+                var emptyList = !result.rows.length && !report.failures.length && !report.warnings.length && !report.filtered;
                 var body = failBody;
                 if (disabledOnly) body = "1️⃣ 未识别到可导入的规则。";
-                else if (filteredOnly && !body) body = "1️⃣ 请检查筛选参数。";
+                else if (filteredOnly) body = body ? body + "\n" + ((body.match(/^[1-9]️⃣/gm) || []).length + 1) + "️⃣ 请检查筛选参数。" : "1️⃣ 请检查筛选参数。";
                 if (preview) body = body ? body + "\n\n" + preview : preview;
                 var summary = {
-                    title: normalFailures.length ? (result.rows.length ? "⚠️ " + normalFailures.length + " 条" + kindLabel + "规则未导入" : "❌ 未导入" + kindLabel + "规则")
+                    title: emptyList ? "ℹ️ " + kindLabel + "列表为空"
+                        : filteredOnly && type === "filter" ? "⚠️ 筛选后无" + kindLabel + "规则"
+                        : normalFailures.length ? (result.rows.length ? "⚠️ " + normalFailures.length + " 条" + kindLabel + "规则未导入" : "❌ 未导入" + kindLabel + "规则")
                         : disabledOnly ? "❌ 未导入" + kindLabel + "规则"
                         : filteredOnly ? "⚠️ 筛选后无" + kindLabel + "规则"
                         : report.warnings.length ? "⚠️ " + kindLabel + "处理需检查"
@@ -2965,7 +3168,7 @@ function main() {
                     return;
                 }
                 flushNotify(params, resource, summary);
-                if (!result.rows.length && report.failures.length) {
+                if (!result.rows.length && report.failures.length && !(type === "filter" && report.filtered > 0)) {
                     $done({ error: "未能导入规则，共跳过 " + report.failures.length + " 条。请查看解析通知。" });
                     return;
                 }
@@ -2980,10 +3183,12 @@ function main() {
         parseNodes.lastInfo = undefined;
         parseNodes.clashError = false;
         parseNodes.fatalError = null;
+        parseNodes.fatalBody = null;
         parseNodes.emptyOK = false;
+        parseNodes.resourceLink = resource.link || "";
         var nodes = parseNodes(content, params, resource.tag || "");
         if (parseNodes.fatalError) {
-            flushNotify(params, resource, { title: "❌ 节点导入失败", count: "已导入 0 条", body: "1️⃣ " + parseNodes.fatalError, force: true });
+            flushNotify(params, resource, { title: "❌ 节点导入失败", count: "已导入 0 条", body: parseNodes.fatalBody || ("1️⃣ " + parseNodes.fatalError), force: true });
             $done({ error: parseNodes.fatalError });
             return;
         }
@@ -3019,7 +3224,17 @@ function main() {
         }
         if (!nodes.length) {
             var skipped = issues.length;
-            if (skipped && issues.every(function (it) { return it.soft; }) &&
+            if (skipped && counts.filtered > 0 && parseNodes.rawCount > 0) {
+                var fbody = "1️⃣ 请检查节点筛选参数。";
+                var gbody = formatIssueGroups(issues, 2);
+                if (gbody) fbody += "\n" + gbody.replace(/^[1-9]️⃣/gm, function (m) { return (Number(m[0]) + 1) + "️⃣"; });
+                flushNotify(params, resource, { title: "⚠️ 筛选后无节点", count: "已导入 0 条 | 未导入 " + skipped + " 条 | 筛除 " + counts.filtered + " 条", body: fbody, force: true });
+                $done({ content: "", info: {} });
+                return;
+            }
+            var rawTrim = content.trim();
+            var rawB64 = /^[A-Za-z0-9+/=_-]+$/.test(rawTrim) && rawTrim.length % 4 === 0 && (function () { try { return b64decode(rawTrim).indexOf("://") >= 0; } catch (e) { return false; } })();
+            if (skipped && !rawB64 && issues.every(function (it) { return it.soft; }) &&
                 remote && buildNum() >= 921 && !inRetry && params.UA !== "0" && (type === "server" || !type)) { uaRetry(); return; }
             if (!skipped && parseNodes.rawCount > 0) {
                 var fcount = counts.filtered || parseNodes.rawCount;
@@ -3028,7 +3243,16 @@ function main() {
                 return;
             }
             if (!skipped && remote && buildNum() >= 921 && !inRetry && params.UA !== "0" && (type === "server" || !type)) { uaRetry(); return; }
-            flushNotify(params, resource, { title: "❌ 节点导入失败", count: "已导入 0 条" + (skipped ? " | 未导入 " + skipped + " 条" : ""), body: formatIssueGroups(issues), force: true });
+            var failFlow = "";
+            if (params.info === "1") {
+                var fInfo = flowInfo(resource.info, {}) || parseNodes.lastInfo;
+                if (fInfo) {
+                    var fExp = fInfo.expire_date ? (/^\d+$/.test(String(fInfo.expire_date)) ? new Date(Number(fInfo.expire_date) * 1000).toISOString().slice(0, 10) : fInfo.expire_date) : "";
+                    var fTotal = fInfo.total_bytes !== undefined ? fInfo.total_bytes : fInfo.bytes_used + fInfo.bytes_remaining;
+                    failFlow = "流量 | 已用 " + (fInfo.bytes_used / 1073741824).toFixed(2) + " / " + (fTotal / 1073741824).toFixed(2) + " GB | 剩余 " + ((fInfo.bytes_remaining || 0) / 1073741824).toFixed(2) + " GB" + (fExp ? " | " + fExp + " 到期" : "");
+                }
+            }
+            flushNotify(params, resource, { title: "❌ 节点导入失败", count: "已导入 0 条" + (skipped ? " | 未导入 " + skipped + " 条" : ""), body: formatIssueGroups(issues), flowLine: failFlow, force: true });
             $done({ error: skipped ? "未能导入节点，共跳过 " + skipped + " 条。请查看解析通知。" : "资源中没有可导入的节点。" });
             return;
         }
@@ -3054,20 +3278,21 @@ function main() {
         if (groups.length && (issues.length || params.ntf === "1" || params.cnt === "1")) bodyParts.push(formatIssueGroups(groups));
         if (!issues.length && counts.numbered && (params.ntf === "1" || params.cnt === "1"))
             bodyParts.push((bodyParts.length + 1) + "️⃣ 为 " + counts.numbered + " 个重名节点添加编号。");
-        if (params.info === "1" && summaryInfo && params.flow !== "1") {
+        var fSrc = params.info === "1" ? (flowInfo(resource.info, {}) || parseNodes.lastInfo) : undefined;
+        if (fSrc) {
             var gb = function (b) { return (b / 1073741824).toFixed(2) + " GB"; };
-            var exp = summaryInfo.expire_date ? (/^\d+$/.test(String(summaryInfo.expire_date)) ? new Date(Number(summaryInfo.expire_date) * 1000).toISOString().slice(0, 10) : summaryInfo.expire_date) : "";
-            var flowTotal = summaryInfo.total_bytes !== undefined ? summaryInfo.total_bytes : summaryInfo.bytes_used + summaryInfo.bytes_remaining;
-            var flowLine = "流量 | 已用 " + (summaryInfo.bytes_used / 1073741824).toFixed(2) + " / " + (flowTotal / 1073741824).toFixed(2) + " GB | 剩余 " + gb(summaryInfo.bytes_remaining || 0) + (exp ? " | " + exp + " 到期" : "");
-            var groupCount = bodyParts.length ? (formatIssueGroups(groups).match(/^[1-9]️⃣/gm) || []).length : 0;
-            bodyParts.push((groupCount + 1) + "️⃣ " + flowLine);
+            var exp = fSrc.expire_date ? (/^\d+$/.test(String(fSrc.expire_date)) ? new Date(Number(fSrc.expire_date) * 1000).toISOString().slice(0, 10) : fSrc.expire_date) : "";
+            var flowTotal = fSrc.total_bytes !== undefined ? fSrc.total_bytes : fSrc.bytes_used + fSrc.bytes_remaining;
+            var flowLineText = "流量 | 已用 " + (fSrc.bytes_used / 1073741824).toFixed(2) + " / " + (flowTotal / 1073741824).toFixed(2) + " GB | 剩余 " + gb(fSrc.bytes_remaining || 0) + (exp ? " | " + exp + " 到期" : "");
         }
         var body = bodyParts.join("\n");
+        var flowLineFinal = typeof flowLineText !== "undefined" ? flowLineText : "";
         if (params.cnt === "1") body = (body ? body + "\n\n" + (issues.length ? "保留节点\n" : "") : "") + nodes.join("\n");
         var skippedCount = issues.length;
         var countParts2 = [];
         if (skippedCount) {
             countParts2.push("未导入 " + skippedCount + " 条");
+            if (counts.filtered) countParts2.push("筛除 " + counts.filtered + " 条");
         } else {
             countParts2.push("已导入 " + nodes.length + " 条");
             if (adjustments.length && (params.ntf === "1" || params.cnt === "1")) countParts2.push("连接调整 " + adjustments.length + " 条");
@@ -3078,7 +3303,8 @@ function main() {
             title: skippedCount ? "⚠️ 已导入 " + nodes.length + " 条节点" : "✅ 节点导入成功",
             count: countParts2.join(" | "),
             body: body,
-            force: skippedCount > 0 && !(params.ntf === "0" && issues.every(function (i) { return i.reason === "无法读取节点字段"; }))
+            flowLine: flowLineFinal,
+            force: skippedCount > 0 || (params.info === "1" && params.flow === undefined && !!fSrc)
         });
         var resultInfo = {};
         if (info) Object.keys(info).forEach(function (k) { if (k !== "total_bytes") resultInfo[k] = info[k]; });

@@ -1,23 +1,29 @@
 /**
- * Quantumult X 资源解析器（MinimaxFlora 版） ⟦2026-12-15b⟧
+ * Quantumult X 资源解析器（MinimaxFlora 版） ⟦2026-12-15c⟧
  * 功能对标 KOP-XIAO/QuantumultX 的 resource-parser.js，独立实现。
  * 参考与致谢：Shawn (KOP-XIAO) 及原项目致谢名单。
- * 用法：在 Quantumult X 配置 [general] 加入
- * resource_parser_url = https://qx.tatalvpai.vip/resource-parser.js
  * 参数写在订阅链接 # 后，& 连接，如 #emoji=1&tfo=1&in=香港+台湾
  */
+
+/**
+ * 使用说明，
+ * 在 Quantumult X 配置文件中 [general] 部分，加入
+ * resource_parser_url = https://qx.tatalvpai.vip/resource-parser.js
+ * 如提示"没有自定义解析器"，请长按右下角图标后点击左侧刷新按钮，更新资源，后台退出 app，直到出现解析器说明
+ */
+
 // ==== Parser Helper UI by Quantumult-X (918+) ====
 var $parser = $parser || {};
-/* Parser Helper 协议要求三个函数自包含：Quantumult X 会单独抽取函数执行，
-   不能依赖外部作用域的变量或函数（否则真机报 Result type error）。
-   因此面板定义全部内嵌在 hashSchema 内，另两个函数只经 $parser.hashSchema 取数。 */
+
+// schema：作者声明的全部参数（不带 value）
 $parser.hashSchema = function () {
-function parserResourceType() {
-    var t = (typeof $resource !== "undefined" && $resource && $resource.type) || "";
-    if (t === "server" || t === "uri" || !t) return "server";
+  // helper 必须定义在函数体内部 —— 协议要求三个函数自包含
+  function parserResourceType() {
+    var t = String((typeof $resource !== "undefined" && $resource && $resource.type) || "").toLowerCase();
+    if (t === "server" || t === "uri") return t;
     if (t === "filter") return "filter";
     return "rewrite";
-}
+  }
   var PANEL_TEXT = {
     "server": {
       "in": {
@@ -664,7 +670,7 @@ function parserResourceType() {
       }
     }
   };
-function parserSections() {
+  function parserSections() {
     var kind = parserResourceType();
     var chosen = parserSectionsInner(kind);
     var link = (typeof $resource !== "undefined" && $resource && $resource.link) || "";
@@ -678,9 +684,14 @@ function parserSections() {
         Object.keys(it).forEach(function (k) { if (k !== "type" && k !== "key" && !(k in text)) delete it[k]; });
         Object.keys(text).forEach(function (k) { it[k] = text[k]; });
     }); });
+    if (kind === "uri") chosen.forEach(function (g) { g.items.forEach(function (it) {
+        if (it.key !== "UA") return;
+        it.description = "build 921+ 的远程 HTTP(S) 资源可用所选 UA 重取一次。Shadowrocket 对应 UA=1，自定义使用 user-agent。";
+        if (it.options && it.options[0]) it.options[0] = { label: "Quantumult X 默认", value: "" };
+    }); });
     return chosen;
-}
-function parserSectionsInner(kind) {
+  }
+  function parserSectionsInner(kind) {
     function item(type, key, label, description, extra) {
         var o = { type: type, key: key, label: label, description: description || "" };
         if (extra) Object.keys(extra).forEach(function (k) { o[k] = extra[k]; });
@@ -723,9 +734,11 @@ function parserSectionsInner(kind) {
         grp("🔔 通知与流量", [ntf, sw("cnt", "节点明细", "通知列出完整节点配置，优先于通知设置。"), sw("info", "订阅流量", "通知显示订阅流量与到期。"), txt("flow", "流量信息", "到期日或 到期日:总量:已用量，单位 GB，配合订阅流量查看。")]),
         grp("⚙️ 高级设置", [ua, sel("type", "来源格式", typeDesc, [{ label: "自动识别", value: "" }, { label: "节点订阅", value: "nodes" }, { label: "节点列表", value: "list" }, { label: "Clash", value: "clash" }]), txt("replace", "正则替换", replaceDesc)])
     ];
-}
-    return { version: 1, sections: parserSections() };
+  }
+  return { version: 1, sections: parserSections() };
 };
+
+// hashToUI：回填已声明的字段，保留未识别参数的原文。
 $parser.hashToUI = function (hash) {
     var sections = $parser.hashSchema().sections, known = {}, values = {}, unknown = [], seen = {};
     sections.forEach(function (g) { g.items.forEach(function (it) { known[it.key] = it; }); });
@@ -773,6 +786,8 @@ $parser.hashToUI = function (hash) {
     });
     return { version: 1, sections: outSections, unknown: unknown.join("&") };
 };
+
+// uiToHash：按字段语法写入 fragment，透传未识别参数。
 $parser.uiToHash = function (values) {
     values = values || {};
     var sections = $parser.hashSchema().sections, known = {}, parts = [];
@@ -806,6 +821,10 @@ $parser.uiToHash = function (values) {
 };
 
 // end ==== Parser Helper UI by Quantumult-X (918+) ====
+
+
+
+//beginning 解析器正常使用，調試註釋此部分
 
 function buildNum() {
     if (typeof $environment === "undefined" || !$environment) return NaN;
@@ -3600,7 +3619,7 @@ function main() {
     var inRetry = !!(resource.user_agent && resource.user_agent.length);
     function uaRetry() {
         var agent = params["user-agent"] || "Shadowrocket/3218 CFNetwork/3860.600.12 Darwin/25.5.0 iPhone18,1";
-        $done({ retry: { user_agent: agent }, error: "订阅内容无法直接导入，已请求更换 User-Agent 重新拉取；若仍失败请检查订阅地址。" });
+        $done({ retry: { user_agent: agent } });
     }
     var paramError = params.__error || "";
     if (!paramError && ((params.ptn !== undefined && params.ptn !== "" && !/^[0-8]$/.test(params.ptn)) ||
@@ -3635,7 +3654,7 @@ function main() {
             notifyOnce("ℹ️ 疑似节点订阅链接", buildNum() < 670 ? "请复制订阅地址并手动添加到节点资源。" : "点按通知，在节点资源添加页确认订阅地址。",
                 addResourceUrl({ server_remote: [subUrl + ", opt-parser=true, tag=" + (remark || ("扫码订阅-" + Date.now()))] }));
             flushNotify(params, resource);
-            $done({ content: "" });
+            $done({ content: "", info: {} });
             return;
         }
         if (/^https?:\/\/[^\r\n]+$/.test(trimmed) && (type === "server" || !type) && !params.dst && !params.type) {
@@ -3664,7 +3683,7 @@ function main() {
             var url = addResourceUrl({ server_remote: [trimmed + ", opt-parser=true, tag=扫码订阅-" + Date.now()] });
             notifyOnce("ℹ️ 疑似节点订阅链接", buildNum() < 670 ? "请复制订阅地址并手动添加到节点资源。" : "点按通知，在节点资源添加页确认订阅地址。", url);
             flushNotify(params, resource);
-            $done({ content: "" });
+            $done({ content: "", info: {} });
             return;
         }
         /* type/dst 声明的资源方向与添加分类不一致时引导重新添加；
@@ -3722,7 +3741,7 @@ function main() {
             var res = {}; res[key] = [target + ", opt-parser=true, tag=重新添加的资源"];
             notifyOnce("ℹ️ Loon 导入链接", "点按通知，按对应分类添加资源。", addResourceUrl(res));
             flushNotify(params, resource);
-            $done({ content: "" });
+            $done({ content: "", info: {} });
             return;
         }
         if ((type === "filter" || type === "rewrite") && !trimmed) {
@@ -4008,9 +4027,7 @@ function main() {
     }
 }
 
-if (typeof $resource !== "undefined" && typeof $done === "function") {
-    try { main(); } catch (e) { $done({ error: "解析失败: " + (e && e.message ? e.message : e) }); }
-}
+try { main(); } catch (e) { $done({ error: "解析失败: " + (e && e.message ? e.message : e) }); }
 if (typeof module !== "undefined" && module.exports) {
     module.exports = { parseParams: parseParams, convertURI: convertURI, parseNodes: parseNodes, processRules: processRules, processRules2: processRules2, parseYAML: parseYAML, applyPtn: applyPtn, applyNpt: applyNpt, b64encode: b64encode, b64decode: b64decode };
 }

@@ -1,9 +1,21 @@
-"use strict";
-const test = require("node:test");
-const assert = require("node:assert");
-const fs = require("node:fs");
-const vm = require("node:vm");
-const parser = require("../Scripts/resource-parser.js");
+import test from "node:test";
+import assert from "node:assert";
+import fs from "node:fs";
+import vm from "node:vm";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+// The parser ships as a plain Quantumult X script without ESM exports,
+// so load it through a CommonJS-style module shim instead of importing it.
+const parserPath = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "Scripts", "resource-parser.js");
+const parserModule = { exports: {} };
+globalThis.module = parserModule;
+try {
+    vm.runInThisContext(fs.readFileSync(parserPath, "utf8"), { filename: parserPath });
+} finally {
+    delete globalThis.module;
+}
+const parser = parserModule.exports;
 
 const ss = "ss://" + Buffer.from("aes-256-gcm:pass123").toString("base64") + "@hk.example.com:8388#香港 01";
 const vmess = "vmess://" + Buffer.from(JSON.stringify({ v: "2", ps: "日本 01", add: "jp.example.com", port: "443", id: "11111111-2222-3333-4444-555555555555", aid: "0", scy: "auto", net: "ws", host: "cdn.example.com", path: "/ws", tls: "tls", sni: "sni.example.com" })).toString("base64");

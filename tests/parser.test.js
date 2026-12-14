@@ -99,3 +99,109 @@ test("reference comparison: core node fields", (t) => {
         assert.ok(mine.some((n) => n.includes(host)), "mine has " + host);
     }
 });
+
+/* ---- 长尾补齐测试 ---- */
+function runMine(content, opts = {}) {
+    let result = null; const notes = [];
+    const sandbox = {
+        console, atob, btoa,
+        $resource: { type: opts.type || "server", link: opts.link || "https://example.com/sub", content, tag: opts.tag ?? "test", info: opts.info, user_agent: opts.ua || "" },
+        $environment: { version: opts.version || "1.5.0 build970" },
+        $notify: (t, s, b, o) => notes.push({ t, s, b, o }),
+        $done: (r) => { result = r; }
+    };
+    sandbox.globalThis = sandbox;
+    vm.createContext(sandbox);
+    vm.runInContext(fs.readFileSync(parserPath, "utf8"), sandbox, { timeout: 10000 });
+    let decoded = null;
+    if (result && result.content && /^[A-Za-z0-9+/=\s]+$/.test(result.content)) decoded = Buffer.from(result.content, "base64").toString("utf8");
+    return { result, notes, decoded };
+}
+test("surge/loon/shadowrocket node lines", () => {
+    assert.match(runMine("HK = ss, hk.example.com, 8388, encrypt-method=aes-256-gcm, password=p, udp-relay=true").decoded, /shadowsocks=hk\.example\.com:8388.*udp-relay=true.*tag=HK/);
+    assert.match(runMine('HK = Shadowsocks,hk.example.com,8388,aes-256-gcm,"p",udp=true').decoded, /tag=HK/);
+    assert.match(runMine("HK = ss, hk.example.com, 8388, password=p, method=aes-256-gcm, obfs=tls, obfs-host=cdn.example.com").decoded, /obfs=tls/);
+    assert.match(runMine("[Proxy]\nHK = ss, hk.example.com, 8388, encrypt-method=aes-256-gcm, password=p\n[Rule]\nFINAL,DIRECT").decoded, /tag=HK/);
+});
+test("sip008 and ssd with flow info", () => {
+    const sip = JSON.stringify({ version: 1, servers: [{ remarks: "HK", server: "hk.example.com", server_port: 8388, password: "p", method: "aes-256-gcm" }], bytes_used: 100, bytes_remaining: 900 });
+    const r = runMine(sip);
+    assert.match(r.decoded, /tag=HK/);
+    assert.strictEqual(r.result.info.bytes_remaining, 900);
+    const ssd = "ssd://" + Buffer.from(JSON.stringify({ port: 8388, encryption: "aes-256-gcm", password: "p", servers: [{ server: "hk.example.com", remarks: "HK" }] })).toString("base64");
+    assert.match(runMine(ssd).decoded, /tag=HK/);
+});
+test("clash yaml anchors flow providers mieru", () => {
+    const anchor = "proxies:\n  - &a\n    name: HK\n    type: ss\n    server: hk.example.com\n    port: 8388\n    cipher: aes-256-gcm\n    password: p\n  - <<: *a\n    name: JP\n    server: jp.example.com";
+    assert.strictEqual(runMine(anchor).decoded.split("\n").length, 2);
+    assert.match(runMine("proxies:\n  - {name: HK, type: ss, server: hk.example.com, port: 8388, cipher: aes-256-gcm, password: p}").decoded, /tag=HK/);
+    const prov = runMine("proxy-providers:\n  s:\n    type: http\n    url: https://e.com/sub\nproxies:\n  - name: HK\n    type: ss\n    server: hk.example.com\n    port: 8388\n    cipher: aes-256-gcm\n    password: p");
+    assert.match(prov.decoded, /tag=HK/);
+    assert.ok(prov.notes.some((n) => n.b.includes("provider")));
+    assert.match(runMine("proxies:\n  - name: MI\n    type: mieru\n    server: mi.example.com\n    port: 8964\n    username: u\n    password: p").decoded, /^mieru=mi\.example\.com:8964/);
+});
+test("mieru uri and unsupported protocols retry", () => {
+    assert.match(runMine("mierus://u:p@mi.example.com:8964?profile=default#MI").decoded, /^mieru=/);
+    assert.ok(runMine("tuic://uuid:p@tu.example.com:443#TU").result.retry);
+    assert.ok(runMine("tuic://uuid:p@tu.example.com:443#TU", { ua: "Shadowrocket/1" }).result.error);
+});
+test("ptn npt placeholders sort sfilter srename", () => {
+    const base = [ss, trojan].join("\n");
+    assert.match(runMine(ss, { link: "https://e.com/s#ptn=3&npt=2" }).decoded, /tag=香港 ⓿❶|tag=.*❶/);
+    assert.match(runMine(base, { link: "https://e.com/s#rename=@|$type2-$index1-$emoji1-$tag" }).decoded, /\|🅢🅢-①-🇭🇰-test/);
+    const sorted = runMine(base, { link: "https://e.com/s#sort=" + encodeURIComponent("新加坡>香港") }).decoded;
+    assert.ok(sorted.indexOf("新加坡") < sorted.indexOf("香港"));
+    const script = Buffer.from("return servers.filter(s=>s.includes('香港'))").toString("base64");
+    assert.strictEqual(runMine(base, { link: "https://e.com/s#sfilter=" + script }).decoded.split("\n").length, 1);
+    const ren = Buffer.from("return servers.map(s=>s.replace(/tag=.*/,'tag=X'))").toString("base64");
+    assert.match(runMine(ss, { link: "https://e.com/s#srename=" + ren }).decoded, /tag=X/);
+});
+test("ua retry and sublink guide and notifications", () => {
+    assert.ok(runMine("<html>blocked</html>").result.retry);
+    assert.ok(runMine(ss, { link: "https://e.com/s#UA=1" }).result.retry);
+    const guide = runMine("https://example.com/subscribe?token=abc");
+    assert.strictEqual(guide.result.content, "");
+    assert.ok(guide.notes[0].o["open-url"].includes("add-resource"));
+    assert.ok(runMine(ss, { link: "https://e.com/s#ntf=1" }).notes.length >= 1);
+    assert.ok(runMine(ss, { link: "https://e.com/s#cnt=1" }).notes[0].b.includes("shadowsocks="));
+});
+test("surge module to rewrite", () => {
+    const mod = "[URL Rewrite]\n^https://example\\.com/ad - reject\n^https://example\\.com/old https://example.com/new 302\n[Script]\ndemo = type=http-response, pattern=^https://example\\.com/api, requires-body=1, script-path=https://example.com/s.js\n[Rule]\nDOMAIN-SUFFIX,ads.example.com,REJECT\n[MITM]\nhostname = %APPEND% example.com, *.foo.com";
+    const r = runMine(mod, { type: "rewrite" });
+    assert.match(r.result.content, /url reject/);
+    assert.match(r.result.content, /url 302 https:\/\/example\.com\/new/);
+    assert.match(r.result.content, /script-response-body/);
+    assert.match(r.result.content, /host-SUFFIX, ads\.example\.com, REJECT/);
+    assert.match(r.result.content, /hostname=example\.com, \*\.foo\.com/);
+});
+test("loon plugin and modern rewrite", () => {
+    const plugin = "[Rule]\nDOMAIN-SUFFIX,ads.example.com,REJECT\n[Rewrite]\n^https://example\\.com/ad reject-200\n[Mitm]\nhostname = example.com";
+    const r = runMine(plugin, { type: "rewrite", link: "https://e.com/x.plugin" });
+    assert.match(r.result.content, /\(\?i\)\^https:\/\/example\\\.com\/ad url reject-200/);
+    const modern = 'request if ${url} ~= /^https:\\/\\/example\\.com\\/old/i then redirect(302, "https://example.com/new")';
+    assert.match(runMine(modern, { type: "rewrite", link: "https://e.com/x.plugin" }).result.content, /url 302/);
+});
+test("map local and jsonjq", () => {
+    const ml = runMine('^https://a\\.com/dict data-type=text data="{}"', { type: "rewrite" });
+    assert.match(ml.result.content, /url reject-dict/);
+    const jq = runMine("^https://a\\.com/3 response-body-json-del data.ad, data.banner", { type: "rewrite" });
+    assert.match(jq.result.content, /jsonjq-response-body 'del\(\.data\.ad, \.data\.banner\)'/);
+    const gated = runMine("^https://a\\.com/3 response-body-json-del data.ad", { type: "rewrite", version: "1.5.0 build844" });
+    assert.ok(!gated.result.content.includes("jsonjq"));
+});
+test("v2rayn domain-set relay hide profile", () => {
+    const v2 = JSON.stringify([{ enabled: true, outboundTag: "proxy", domain: ["domain:example.com", "full:www.example.org"], ip: ["1.2.3.0/24"] }, { enabled: true, outboundTag: "block", domain: ["domain:ads.example.net"] }]);
+    const r = runMine(v2, { type: "filter" });
+    assert.match(r.result.content, /host-suffix, example\.com, proxy/);
+    assert.match(r.result.content, /host-suffix, ads\.example\.net, reject/);
+    const ds = runMine("example.com\n.sub.example.org\n1.2.3.4", { type: "filter", link: "https://e.com/s#type=domain-set" });
+    assert.match(ds.result.content, /host, example\.com, Shawn/);
+    assert.match(ds.result.content, /host-suffix, sub\.example\.org, Shawn/);
+    const relay = runMine(ss, { type: "filter", link: "https://e.com/s#relay=RelayPol" });
+    assert.strictEqual(relay.result.content, "host-suffix,hk.example.com,RelayPol");
+    const hide = runMine("DOMAIN-SUFFIX,keep.com,DIRECT\nDOMAIN-SUFFIX,drop.com,DIRECT", { type: "filter", link: "https://e.com/s#out=drop&hide=0" });
+    assert.ok(hide.result.content.startsWith("-host-SUFFIX, drop.com"));
+    const prof = runMine("[server_remote]\nhttps://example.com/sub1, tag=Sub1, opt-parser=true\n[filter_remote]\nhttps://example.com/rules.list, tag=Rules", { type: "server" });
+    assert.strictEqual(prof.result.content, "");
+    assert.ok(prof.notes[0].o["open-url"].includes("add-resource"));
+});

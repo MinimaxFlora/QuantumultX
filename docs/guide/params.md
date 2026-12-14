@@ -21,6 +21,16 @@
 | `sort=1/-1/x/0` | 正序 / 逆序 / 随机 / 原序 |
 | `info=1` | 通知显示机场流量信息 |
 | `flow=到期日:总GB:已用GB` | 手填流量信息 |
+| `ptn=1-8` / `npt=1-8` | 节点名英文字母 / 数字字形样式 |
+| `sort=🇭🇰>🇯🇵` / `sort=IEPL<IPLC` | 按关键词分组排序，`>` 靠前、`<` 靠后 |
+| `sfilter` / `srename` | Base64 编码的自定义筛选/重命名脚本（入参 `servers`，返回数组） |
+| `host=域名` | 替换 TLS/混淆主机名，末尾 `☠️` 补写缺失字段 |
+| `obfs=vhttp/shttp` | 指定 vmess-http / shadowsocks-http |
+| 占位符 | rename/replace 中可用 `$type0-8`、`$types`、`$typeu`、`$index0-8`、`$emoji1/2`、`$tag` |
+| `UA=1` / `user-agent=...` | build 921+ 以指定 UA 重拉远程资源；`UA=0` 关闭自动重试 |
+| `type=nodes/list/clash/domain-set/rule/module` | 强制指定来源格式 |
+| `dst=rewrite/filter` | 模块/规则集转换目标 |
+| `profile=111` | 完整配置远程资源选择位（节点/分流/重写） |
 
 示例：`#in=香港.0\.2倍率+台湾&out=BGP&regex=iplc`、`#rename=香港@HK+@[1X]`
 
@@ -37,9 +47,13 @@
 | `cdn=1` | GitHub 脚本地址转 `fastly.jsdelivr.net` |
 | `fcr=1/2/3` | force-cellular / multi-interface / multi-interface-balance |
 | `via=接口` | `via-interface`，`0` 表示 `%TUN%` |
+| `relay=策略名` | 节点订阅转代理链分流规则（加在分流资源） |
+| `hide=0` | 筛除规则保留为禁用行（正则筛除仍直接删除） |
 
 ## 通知参数
 
 | 参数 | 说明 |
 |---|---|
 | `cnt=1` | 节点显示完整列表 / 规则预览 |
+| `ntf=0/1` | 仅关键提醒 / 显示解析汇总 |
+| `info=1` | 流量摘要并入通知 |

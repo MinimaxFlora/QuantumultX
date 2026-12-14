@@ -151,9 +151,9 @@ test("ptn npt placeholders sort sfilter srename", () => {
     assert.match(runMine(base, { link: "https://e.com/s#rename=@|$type2-$index1-$emoji1-$tag" }).decoded, /\|🅢🅢-①-🇭🇰-test/);
     const sorted = runMine(base, { link: "https://e.com/s#sort=" + encodeURIComponent("新加坡>香港") }).decoded;
     assert.ok(sorted.indexOf("新加坡") < sorted.indexOf("香港"));
-    const script = Buffer.from("return servers.filter(s=>s.includes('香港'))").toString("base64");
+    const script = Buffer.from("function filter(nodes){return nodes.names.map(n=>n.includes('香港'))}").toString("base64");
     assert.strictEqual(runMine(base, { link: "https://e.com/s#sfilter=" + script }).decoded.split("\n").length, 1);
-    const ren = Buffer.from("return servers.map(s=>s.replace(/tag=.*/,'tag=X'))").toString("base64");
+    const ren = Buffer.from("function rename(nodes){return nodes.names.map(n=>'X')}").toString("base64");
     assert.match(runMine(ss, { link: "https://e.com/s#srename=" + ren }).decoded, /tag=X/);
 });
 test("ua retry and sublink guide and notifications", () => {

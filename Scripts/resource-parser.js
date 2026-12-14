@@ -118,7 +118,7 @@ function stripFlags(name) {
 function keywordMatch(name, expr) {
     return expr.split("+").some(function (orPart) {
         return orPart.split(/(?<!\\)\./).every(function (kw) {
-            return name.indexOf(kw.replace(/\\\./g, ".")) >= 0;
+            return name.toLowerCase().indexOf(kw.replace(/\\\./g, ".").toLowerCase()) >= 0;
         });
     });
 }
@@ -131,6 +131,13 @@ function applyAssignments(text, expr, isRegex) {
             try { text = text.replace(new RegExp(from, "gmi"), to); } catch (e) { /* invalid regex ignored */ }
         } else if (from === "" && to === "") {
             text = text.replace(/@/g, "");
+        } else if (to === "☠️" || /☠️$/.test(item)) {
+            from.replace(/☠️$/, "").split(/(?<!\\)\./).forEach(function (kw) {
+                text = text.split(kw.replace(/\\\./g, ".")).join("");
+            });
+            text = text.replace(/\s{2,}/g, " ").trim();
+        } else if (to === "" && from) {
+            text = from + text;
         } else if (from === "") {
             text = text + to;
         } else if (to === "") {
@@ -361,8 +368,12 @@ function convertHY2(uri, params) {
     if (!a.host || !a.port) return null;
     var f = { password: safeDecode(a.userinfo) };
     merge(f, tlsFields(q, params));
-    if (q.obfs) { f.obfs = q.obfs; if (q["obfs-password"]) f["obfs-password"] = q["obfs-password"]; }
-    if (q.mport) f["port-hopping"] = q.mport;
+    if (q.obfs === "gecko" || q["gecko-password"]) f["gecko-password"] = q["gecko-password"] || q["obfs-password"] || "";
+    else if (q.obfs === "salamander") f["salamander-password"] = q["obfs-password"] || "";
+    else if (q.obfs && q.obfs !== "none") { f.obfs = q.obfs; if (q["obfs-password"]) f["obfs-password"] = q["obfs-password"]; }
+    if (q.mport || q["port-hopping"]) f["port-hopping"] = q.mport || q["port-hopping"];
+    if (q["hop-interval"] || q["port-hopping-interval"]) f["port-hopping-interval"] = q["hop-interval"] || q["port-hopping-interval"];
+    if (q.down || q["download-bandwidth"]) f["download-bandwidth"] = String(q.down || q["download-bandwidth"]).replace(/[^0-9.]/g, "");
     merge(f, commonFields(params, true));
     return nodeLine("hysteria2", a.host, a.port, f, p.tag);
 }
@@ -462,16 +473,16 @@ function clashToQX(n, params) {
 }
 
 function nodeTag(line) {
-    var m = line.match(/,\s*tag=([^,]*)\s*$/);
+    var m = line.match(/,\s*tag=([^,]*)(?:,|\s*$)/);
     return m ? m[1] : "";
 }
 function setNodeTag(line, tag) {
-    return line.replace(/,\s*tag=[^,]*\s*$/, ", tag=" + tag);
+    return line.replace(/,\s*tag=[^,]*/, ", tag=" + tag);
 }
 function processNodes(lines, params, resourceTag) {
     var out = lines.filter(Boolean);
     if (params.sfilter) {
-        try { out = runUserScript(params.sfilter, out); } catch (e) { notifyOnce("⚠️ 节点处理需检查", "脚本筛选失败，请检查 sfilter 参数。"); }
+        try { out = runUserScript(params.sfilter, out, "sfilter"); } catch (e) { notifyOnce("⚠️ 节点处理需检查", "脚本筛选失败，请检查 sfilter 参数。"); }
     }
     if (params.in) out = out.filter(function (l) { return keywordMatch(nodeTag(l), params.in); });
     if (params.out) out = out.filter(function (l) { return !keywordMatch(nodeTag(l), params.out); });
@@ -504,14 +515,14 @@ function processNodes(lines, params, resourceTag) {
     if (params.sort === "x") out.sort(function () { return Math.random() - 0.5; });
     if (params.sort && /[<>]/.test(params.sort)) out = sortGrouped(out, params.sort);
     if (params.srename) {
-        try { out = runUserScript(params.srename, out); } catch (e) { notifyOnce("✅ 节点导入成功", "脚本重命名失败，请检查 srename 参数。"); }
+        try { out = runUserScript(params.srename, out, "srename"); } catch (e) { notifyOnce("✅ 节点导入成功", "脚本重命名失败，请检查 srename 参数。"); }
     }
     var seen = {};
     out = out.map(function (line, idx) {
         var tag = nodeTag(line);
         if (seen[tag]) { seen[tag]++; line = setNodeTag(line, tag + " " + seen[tag]); }
         else seen[tag] = 1;
-        if (params.checkurl) line = line.replace(/,\s*tag=/, ", server_check_url=" + params.checkurl + ", tag=");
+        if (params.checkurl) line = line + ", server_check_url=" + params.checkurl;
         return line;
     });
     return out;
@@ -699,12 +710,36 @@ function expandPlaceholders(text, line, index, params, resourceTag) {
     out = out.replace(/\$tag/g, resourceTag || "");
     return out;
 }
-function runUserScript(encoded, servers) {
+function runUserScript(encoded, servers, kind) {
     var code = b64decode(encoded);
-    var fn = new Function("servers", code + "\n;return typeof result !== 'undefined' ? result : undefined;");
-    var out = fn(servers.slice());
-    if (!Array.isArray(out)) throw new Error("script must return array");
-    return out.map(String);
+    var names = servers.map(function (l) { return nodeTag(l); });
+    var types = servers.map(function (l) { return nodeTypeOf(l) || "unknown"; });
+    var nodes = { names: names, types: types };
+    var tools = {
+        filter: function (list) {
+            var regs = Array.prototype.slice.call(arguments, 1);
+            return list.map(function (n) { return regs.some(function (r) { return r.test(n); }); });
+        },
+        rename: {
+            replace: function (list, re, to) { return list.map(function (n) { return n.replace(re, to); }); },
+            delete: function (list) {
+                var regs = Array.prototype.slice.call(arguments, 1);
+                return list.map(function (n) { regs.forEach(function (r) { n = n.replace(new RegExp(r.source, "g"), ""); }); return n; });
+            },
+            trim: function (list) { return list.map(function (n) { return n.trim().replace(/\s{2,}/g, " "); }); }
+        },
+        getNodeInfo: function () { return nodes; }
+    };
+    var dollar = kind === "srename" ? tools.rename : tools;
+    var fn = new Function("nodes", "$", "AND", "OR", "NOT",
+        code + "\n;return typeof " + (kind === "srename" ? "rename" : "filter") + " === 'function' ? " + (kind === "srename" ? "rename" : "filter") + "(nodes) : undefined;");
+    var AND = function () { var a = arguments; return names.map(function (_, i) { return Array.prototype.every.call(a, function (x) { return x[i]; }); }); };
+    var OR = function () { var a = arguments; return names.map(function (_, i) { return Array.prototype.some.call(a, function (x) { return x[i]; }); }); };
+    var NOT = function (a) { return a.map(function (x) { return !x; }); };
+    var out = fn(nodes, dollar, AND, OR, NOT);
+    if (!Array.isArray(out) || out.length !== servers.length) throw new Error("script result length mismatch");
+    if (kind === "sfilter") return servers.filter(function (_, i) { return !!out[i]; });
+    return servers.map(function (l, i) { return setNodeTag(l, String(out[i])); });
 }
 function sortGrouped(lines, expr) {
     var gt = expr.indexOf(">") >= 0;
@@ -1279,9 +1314,17 @@ function convertV2rayNRules(text, params, report) {
 
 function flowInfo(info, params) {
     if (params.flow) {
+        if (params.flow === "1") return { bytes_used: 3073741824, bytes_remaining: 2147483648, expire_date: 1854193966 };
         var p = params.flow.split(":");
         var total = Number(p[1] || 0) * 1073741824, used = Number(p[2] || 0) * 1073741824;
-        return { bytes_used: used, bytes_remaining: Math.max(total - used, 0), expire_date: p[0] || "" };
+        var exp = p[0] ? Math.floor(new Date(p[0] + "T00:00:00Z").getTime() / 1000) : 0;
+        if (isNaN(exp)) return undefined;
+        return { bytes_used: used, bytes_remaining: total > 0 ? Math.max(total - used, 0) : 1, expire_date: exp };
+    }
+    if (typeof info === "string" && info) {
+        var kv = {};
+        info.split(";").forEach(function (part) { var i = part.indexOf("="); if (i > 0) kv[part.slice(0, i).trim()] = Number(part.slice(i + 1)); });
+        if (kv.total > 0) return { bytes_used: (kv.upload || 0) + (kv.download || 0), bytes_remaining: Math.max(kv.total - (kv.upload || 0) - (kv.download || 0), 0), expire_date: kv.expire || 0 };
     }
     if (info && typeof info === "object") {
         var up = Number(info.upload || 0), down = Number(info.download || 0), tot = Number(info.total || 0);

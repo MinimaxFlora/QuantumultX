@@ -1,0 +1,68 @@
+siteConfig:
+  title: QuantumultX Resource Parser
+  description: Convert server subscriptions, routing rules and rewrite rules from other formats into Quantumult X format, with filtering, renaming, sorting and policy options in the resource link.
+
+nav:
+  guide: Guide
+  configuration: Configuration
+  params: Parameters
+  examples: Examples
+  faq: FAQ
+
+category:
+  guide: Guide
+  uncategorized: Uncategorized
+
+banner:
+  next-generation: Parse subscriptions,
+  static: filtering and renaming,
+  blog: routing and rewrites
+  framework: for Quantumult X
+
+hero:
+  text: Resource Parser
+  tagline: Convert subscriptions, routing rules and rewrite rules from other clients into Quantumult X format — then filter, rename, sort and assign policies from the resource link itself.
+  actions:
+    get-started: Get Started
+    github: GitHub
+    params: Parameters
+  features:
+    subscriptions:
+      title: Multi-protocol subscriptions
+      details: 'SS, SSR, VMess, VLESS, Trojan, AnyTLS, HTTP(S), SOCKS5, Hysteria2 and mieru — plain or Base64 URI lists, native Quantumult X lines, Clash proxies YAML, SIP008/SSD, and Surge, Loon and Shadowrocket lines.'
+      linkText: Supported formats
+    filtering:
+      title: Filter and rename
+      details: 'Region flags, keyword and regex filters, renaming with placeholders, glyph styles and grouped sorting — all expressed after the # in the resource link.'
+      linkText: Parameter reference
+    rules:
+      title: Routing and rewrites
+      details: Rule-type conversion, policy assignment, proxy chaining and hostname merging, plus Surge modules, Loon plugins, Map Local and jsonjq conversion.
+      linkText: Examples
+
+search:
+  tip: Search the documentation
+  placeholder: Search documentation…
+  empty: 'No results for “{query}”.'
+  hits_time: '{hits} results in {time} ms'
+  hits: '{count} results'
+
+tooltip:
+  edit_this_page: Edit this page
+  last_updated: Last updated
+
+theme:
+  outlineTitle: On this page
+
+button:
+  toggle_langs: Switch language
+  toggle_light: Switch to light mode
+  toggle_dark: Switch to dark mode
+  appearance: Appearance
+
+blocks:
+  tip: TIP
+  warning: WARNING
+  danger: DANGER
+  info: INFO
+  details: DETAILS

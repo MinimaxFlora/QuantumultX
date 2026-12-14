@@ -1,14 +1,15 @@
 import type { PressTheme } from 'valaxy-theme-press'
-import { defineValaxyConfig } from 'valaxy'
+import { $t, defineValaxyConfig } from 'valaxy'
 import { addonAlgolia } from 'valaxy-addon-algolia'
 import { addonComponents } from 'valaxy-addon-components'
 
 export default defineValaxyConfig<PressTheme.Config>({
   siteConfig: {
     lang: 'zh-CN',
-    title: 'QuantumultX 资源解析器',
+    languages: ['zh-CN', 'en'],
+    title: $t('siteConfig.title'),
     url: 'https://qx.tatalvpai.vip',
-    description: '将其它格式的服务器订阅、分流规则、重写规则解析为 Quantumult X 格式',
+    description: $t('siteConfig.description'),
     author: {
       name: 'MinimaxFlora',
       link: 'https://github.com/MinimaxFlora',
@@ -37,17 +38,17 @@ export default defineValaxyConfig<PressTheme.Config>({
       { icon: 'i-ri-github-line', link: 'https://github.com/MinimaxFlora/QuantumultX' },
     ],
     nav: [
-      { text: '指南', link: '/guide' },
-      { text: '配置说明', link: '/guide/configuration' },
-      { text: '参数全表', link: '/guide/params' },
-      { text: '示例', link: '/guide/examples' },
-      { text: 'FAQ', link: '/guide/faq' },
+      { text: 'nav.guide', link: '/guide' },
+      { text: 'nav.configuration', link: '/guide/configuration' },
+      { text: 'nav.params', link: '/guide/params' },
+      { text: 'nav.examples', link: '/guide/examples' },
+      { text: 'nav.faq', link: '/guide/faq' },
     ],
     editLink: {
       pattern: 'https://github.com/MinimaxFlora/QuantumultX/edit/main/:path',
     },
     footer: {
-      message: 'Quantumult X 资源解析器 · 独立实现，功能对标 KOP-XIAO/QuantumultX',
+      message: 'Quantumult X Resource Parser · Quantumult X 资源解析器 — an independent implementation, feature-matched to KOP-XIAO/QuantumultX · 独立实现，功能对标 KOP-XIAO/QuantumultX',
       copyright: `© ${new Date().getFullYear()} <a href="https://github.com/MinimaxFlora" target="_blank">MinimaxFlora</a>`,
     },
   },

@@ -76,7 +76,7 @@ function runReference(content, link, type) {
     const code = fs.readFileSync(refPath, "utf8");
     let result = null;
     const sandbox = {
-        console, atob, btoa,
+        console,
         $resource: { type: type || "server", link: link || "https://example.com/sub", content, tag: "test" },
         $environment: { version: "1.5.0 build970" },
         $notify: () => {},
@@ -206,7 +206,7 @@ test("v2rayn domain-set relay hide profile", () => {
     assert.ok(prof.notes[0].o["open-url"].includes("add-resource"));
 });
 test("panel structure and missing params and bugfixes", () => {
-    const sandbox = { console, atob, btoa, $resource: { type: "filter", link: "https://e.com/s" }, $environment: { version: "1.5.0 build970" } };
+    const sandbox = { console, $resource: { type: "filter", link: "https://e.com/s" }, $environment: { version: "1.5.0 build970" } };
     sandbox.globalThis = sandbox; vm.createContext(sandbox);
     vm.runInContext(fs.readFileSync(parserPath, "utf8"), sandbox);
     const schema = sandbox.$parser.hashSchema();
@@ -370,7 +370,7 @@ test("verbatim quirks: spacing, HONGKONG emoji, panel text, unknown build", () =
     assert.match(runMine("vless://11111111-2222-3333-4444-555555555555@us.example.com:443?security=tls&type=tcp&sni=us.example.com#US", noBuild).decoded, /^vless=/);
     assert.ok(runMine("hysteria2://secret@hy.example.com:443?sni=hy.example.com#HY", noBuild).result.error);
     // Panel schema text and UA value round-trip.
-    const sandbox = { console, atob, btoa, $resource: { type: "server", link: "https://e.com/s" }, $environment: { version: "1.5.0 build970" } };
+    const sandbox = { console, $resource: { type: "server", link: "https://e.com/s" }, $environment: { version: "1.5.0 build970" } };
     sandbox.globalThis = sandbox; vm.createContext(sandbox);
     vm.runInContext(fs.readFileSync(parserPath, "utf8"), sandbox);
     const items = sandbox.$parser.hashSchema().sections.flatMap(g => g.items);
@@ -392,4 +392,18 @@ test("qx native base64 subscription without atob/btoa (JavaScriptCore)", () => {
         "vmess=jp.example.com:443, method=chacha20-ietf-poly1305, password=11111111-2222-3333-4444-555555555555, obfs=wss, obfs-uri=/ws, obfs-host=jp.example.com, fast-open=false, udp-relay=true, tag=日本 01"
     ]);
     assert.strictEqual(parser.b64decode(parser.b64encode("香港🇭🇰 test")), "香港🇭🇰 test");
+});
+
+test("parser helper functions are self-contained (QX extracts them standalone)", () => {
+    const sandbox = { console, $resource: { type: "server", link: "https://e.com/s", content: "", tag: "t" }, $environment: { version: "1.5.0 build970" }, $notify: () => {}, $done: () => {} };
+    sandbox.globalThis = sandbox; vm.createContext(sandbox);
+    vm.runInContext(fs.readFileSync(parserPath, "utf8"), sandbox);
+    const srcs = ["hashSchema", "hashToUI", "uiToHash"].map((f) => sandbox.$parser[f].toString());
+    // Fresh context with only $resource/$environment/$parser, like QX Parser Helper.
+    const fresh = { $resource: { type: "server", link: "https://e.com/s" }, $environment: { version: "1.5.0 build970" }, $parser: {} };
+    vm.createContext(fresh);
+    ["hashSchema", "hashToUI", "uiToHash"].forEach((f, i) => { fresh.$parser[f] = vm.runInContext("(" + srcs[i] + ")", fresh); });
+    assert.strictEqual(fresh.$parser.hashSchema().sections.length, 5);
+    assert.strictEqual(fresh.$parser.hashToUI("emoji=1&in=HK").sections[0].items[0].key, "in");
+    assert.strictEqual(fresh.$parser.uiToHash({ emoji: "1", in: ["HK"] }), "emoji=1&in=HK");
 });

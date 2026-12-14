@@ -9,6 +9,10 @@
 "use strict";
 
 var $parser = $parser || {};
+/* Parser Helper 协议要求三个函数自包含：Quantumult X 会单独抽取函数执行，
+   不能依赖外部作用域的变量或函数（否则真机报 Result type error）。
+   因此面板定义全部内嵌在 hashSchema 内，另两个函数只经 $parser.hashSchema 取数。 */
+$parser.hashSchema = function () {
 function parserResourceType() {
     var t = (typeof $resource !== "undefined" && $resource && $resource.type) || "";
     if (t === "server" || t === "uri" || !t) return "server";
@@ -76,9 +80,10 @@ function parserSectionsInner(kind) {
         grp("⚙️ 高级设置", [ua, sel("type", "来源格式", typeDesc, [{ label: "自动识别", value: "" }, { label: "节点订阅", value: "nodes" }, { label: "节点列表", value: "list" }, { label: "Clash", value: "clash" }]), txt("replace", "正则替换", replaceDesc)])
     ];
 }
-$parser.hashSchema = function () { return { version: 1, sections: parserSections() }; };
+    return { version: 1, sections: parserSections() };
+};
 $parser.hashToUI = function (hash) {
-    var sections = parserSections(), known = {}, values = {}, unknown = [], seen = {};
+    var sections = $parser.hashSchema().sections, known = {}, values = {}, unknown = [], seen = {};
     sections.forEach(function (g) { g.items.forEach(function (it) { known[it.key] = it; }); });
     String(hash || "").replace(/^#/, "").split("&").forEach(function (pair) {
         if (!pair) return;
@@ -126,7 +131,7 @@ $parser.hashToUI = function (hash) {
 };
 $parser.uiToHash = function (values) {
     values = values || {};
-    var sections = parserSections(), known = {}, parts = [];
+    var sections = $parser.hashSchema().sections, known = {}, parts = [];
     sections.forEach(function (g) { g.items.forEach(function (it) { known[it.key] = it; }); });
     var omitEmpty = { udp: 1, tfo: 1, aead: 1, "user-agent": 1, policy: 1 };
     var encodeKeys = { checkurl: 1, regex: 1, regout: 1, policy: 1, relay: 1, "user-agent": 1 };
@@ -183,7 +188,12 @@ function b64decode(s) {
     }
 }
 function b64encode(s) {
-    var utf8 = unescape(encodeURIComponent(String(s))), out = "";
+    var utf8 = "", pct = encodeURIComponent(String(s));
+    for (var pi = 0; pi < pct.length; pi++) {
+        if (pct[pi] === "%") { utf8 += String.fromCharCode(parseInt(pct.slice(pi + 1, pi + 3), 16)); pi += 2; }
+        else utf8 += pct[pi];
+    }
+    var out = "";
     for (var i = 0; i < utf8.length; i += 3) {
         var a = utf8.charCodeAt(i);
         var b = i + 1 < utf8.length ? utf8.charCodeAt(i + 1) : -1;
@@ -456,14 +466,24 @@ function regionFlag(name, mode) {
     return "🏴‍☠️";
 }
 function stripFlags(name) {
-    return name.replace(/[\u{1F1E6}-\u{1F1FF}]{2}/gu, "").trim();
+    return name.replace(/(?:\uD83C[\uDDE6-\uDDFF]){2}/g, "").trim();
 }
 
+function splitUnescapedDot(s) {
+    var parts = [], cur = "";
+    for (var i = 0; i < s.length; i++) {
+        if (s[i] === "\\" && s[i + 1] === ".") { cur += "\\."; i++; }
+        else if (s[i] === ".") { parts.push(cur); cur = ""; }
+        else cur += s[i];
+    }
+    parts.push(cur);
+    return parts;
+}
 function keywordMatch(name, expr, terms, caseSensitive) {
     var list = terms || String(expr).split("+");
     var hay = caseSensitive ? String(name) : String(name).toLowerCase();
     return list.some(function (orPart) {
-        return orPart.split(/(?<!\\)\./).every(function (kw) {
+        return splitUnescapedDot(orPart).every(function (kw) {
             var needle = kw.replace(/\\\./g, ".");
             return hay.indexOf(caseSensitive ? needle : needle.toLowerCase()) >= 0;
         });
@@ -496,7 +516,7 @@ function applyRename(text, expr) {
         } else if (to && from === "") {
             text = text.trim() + to;
         } else if (from && from.indexOf("☠️") >= 0) {
-            from.slice(0, from.length - 2).split(/(?<!\\)\./).forEach(function (kw) {
+            splitUnescapedDot(from.slice(0, from.length - 2)).forEach(function (kw) {
                 text = text.split(kw.replace(/\\\./g, ".")).join("");
             });
         } else if (from === "" && to === "") {
@@ -2593,7 +2613,8 @@ function flushNotify(params, resource, summary) {
         return;
     }
     if (summary && (params.ntf === "1" || summary.force)) {
-        $notify(summary.title, tag + (summary.count ? " | " + summary.count : ""), withDbg(summary.body || "", summary, !!summary.openUrl), summary.openUrl && !(buildNum() < 670) ? { "open-url": summary.openUrl } : undefined);
+        if (summary.openUrl && !(buildNum() < 670)) $notify(summary.title, tag + (summary.count ? " | " + summary.count : ""), withDbg(summary.body || "", summary, true), { "open-url": summary.openUrl });
+        else $notify(summary.title, tag + (summary.count ? " | " + summary.count : ""), withDbg(summary.body || "", summary, !!summary.openUrl));
     }
 }
 function isModuleContent(content, params) {

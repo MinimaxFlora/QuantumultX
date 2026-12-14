@@ -1,9 +1,68 @@
+siteConfig:
+  title: QuantumultX 资源解析器
+  description: 将其它格式的服务器订阅、分流规则、重写规则解析为 Quantumult X 格式，并可通过链接参数筛选、重命名、排序、指定策略。
+
+nav:
+  guide: 指南
+  configuration: 配置说明
+  params: 参数全表
+  examples: 示例
+  faq: FAQ
+
+category:
+  guide: 指南
+  uncategorized: 未分类
+
 banner:
   next-generation: 多协议订阅
   static: 筛选改名
   blog: 分流重写
   framework: 一站解析
 
-category:
-  guide: 指南
-  uncategorized: 未分类
+hero:
+  text: 资源解析器
+  tagline: 将其它客户端的订阅、分流与重写规则转换为 Quantumult X 格式，筛选、改名、排序与策略指定都写在资源链接里。
+  actions:
+    get-started: 快速上手
+    github: 查看 GitHub
+    params: 参数全表
+  features:
+    subscriptions:
+      title: 多协议订阅
+      details: SS、SSR、VMess、VLESS、Trojan、AnyTLS、HTTP(S)、SOCKS5、Hysteria2、mieru；明文或整体 Base64、QX 原生节点行、Clash proxies YAML、SIP008/SSD、Surge/Loon/Shadowrocket 节点行。
+      linkText: 支持格式
+    filtering:
+      title: 筛选与改名
+      details: '地区旗帜、关键词与正则筛选、重命名与占位符、字形样式、分组排序，全部写在资源链接 # 后。'
+      linkText: 参数全表
+    rules:
+      title: 分流与重写
+      details: 规则类型改写、策略指定、代理链、hostname 合并；Surge 模块、Loon 插件、Map Local、jsonjq 转换。
+      linkText: 使用示例
+
+search:
+  tip: 搜索文档
+  placeholder: 搜索文档…
+  empty: '未找到与“{query}”相关的内容。'
+  hits_time: '找到 {hits} 条结果（用时 {time} 毫秒）'
+  hits: '找到 {count} 条结果'
+
+tooltip:
+  edit_this_page: 编辑本页
+  last_updated: 最后更新于
+
+theme:
+  outlineTitle: 本页目录
+
+button:
+  toggle_langs: 切换语言
+  toggle_light: 切换亮色模式
+  toggle_dark: 切换深色模式
+  appearance: 外观
+
+blocks:
+  tip: 提示
+  warning: 注意
+  danger: 警告
+  info: 信息
+  details: 详情

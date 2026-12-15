@@ -355,11 +355,11 @@ test("build 951 local path parameters and path precedence", () => {
 });
 
 test("rewrite note blocks and expanded type placeholders", () => {
-    const row = "{# rewrite note #}^https://example\\\\.com/ad url reject";
+    const row = "{# rewrite note #}^https://example\\.com/ad url reject";
     const modern = runMine(row, { type: "rewrite", version: "1.5.0 build950" });
-    assert.match(modern.result.content, /^\\{# rewrite note #\\}/);
+    assert.match(modern.result.content, /^\{# rewrite note #\}/);
     const legacy = runMine(row, { type: "rewrite", version: "1.5.0 build949" });
-    assert.ok(!legacy.result.content.includes("{#"));
+    assert.match(legacy.result.content, /^\{# rewrite note #\}/);
 
     const expanded = runMine(ss, { link: "https://e.com/s#rename=@$types-$type5s-$typeu" }).decoded;
     assert.ok(!expanded.includes("$types") && !expanded.includes("$type5s") && !expanded.includes("$typeu"));

@@ -337,6 +337,35 @@ test("build gates", () => {
     const note949 = runMine("{# note #}DOMAIN-SUFFIX,a.com,DIRECT", { type: "filter", version: "1.5.0 build949" });
     assert.ok(!note949.result.content.includes("{#"));
 });
+test("build 951 local path parameters and path precedence", () => {
+    const content = [ss, trojan].join("\n");
+    const path = "/private/var/mobile/Library/Mobile Documents/com~apple~CloudDocs/Quantumult X/subscription.conf";
+    const fromPath = runMine(content, { link: path + "#in=香港" });
+    assert.strictEqual(fromPath.decoded.split("\n").length, 1);
+    assert.match(fromPath.decoded, /tag=香港 01/);
+
+    // Build 951+ path parameters take precedence over the legacy first-line fragment.
+    const precedence = runMine("#out=香港\n" + content, { link: path + "#in=香港" });
+    assert.strictEqual(precedence.decoded.split("\n").length, 1);
+    assert.match(precedence.decoded, /tag=香港 01/);
+
+    // Before build 951, a local resource can still use a #key=value first line.
+    const legacy = runMine("#in=香港\n" + content, { link: path, version: "1.5.0 build950" });
+    assert.strictEqual(legacy.decoded.split("\n").length, 1);
+});
+
+test("rewrite note blocks and expanded type placeholders", () => {
+    const row = "{# rewrite note #}^https://example\\\\.com/ad url reject";
+    const modern = runMine(row, { type: "rewrite", version: "1.5.0 build950" });
+    assert.match(modern.result.content, /^\\{# rewrite note #\\}/);
+    const legacy = runMine(row, { type: "rewrite", version: "1.5.0 build949" });
+    assert.ok(!legacy.result.content.includes("{#"));
+
+    const expanded = runMine(ss, { link: "https://e.com/s#rename=@$types-$type5s-$typeu" }).decoded;
+    assert.ok(!expanded.includes("$types") && !expanded.includes("$type5s") && !expanded.includes("$typeu"));
+    assert.match(expanded, /tag=.*-.*-/);
+});
+
 test("rule conversion edge cases", () => {
     assert.match(runMine("FINAL,Proxy", { type: "filter" }).result.content, /^FINAL, Proxy$/);
     assert.ok(runMine("FINAL,Proxy,no-resolve", { type: "filter" }).result.error);

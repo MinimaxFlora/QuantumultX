@@ -1,5 +1,5 @@
 /**
- * Quantumult X 资源解析器（MinimaxFlora 版） ⟦2026-12-15c⟧
+ * Quantumult X 资源解析器（MinimaxFlora 版） ⟦2026-12-15e⟧
  * 功能对标 KOP-XIAO/QuantumultX 的 resource-parser.js，独立实现。
  * 参考与致谢：Shawn (KOP-XIAO) 及原项目致谢名单。
  * 参数写在订阅链接 # 后，& 连接，如 #emoji=1&tfo=1&in=香港+台湾
@@ -675,7 +675,7 @@ $parser.hashSchema = function () {
     var chosen = parserSectionsInner(kind);
     var link = (typeof $resource !== "undefined" && $resource && $resource.link) || "";
     var build = (typeof $environment !== "undefined" && $environment) ? Number(String($environment.version || "").split("build")[1]) : NaN;
-    if (!/^https?:\/\//i.test(link) || (!isNaN(build) && build < 921)) {
+    if ((link && !/^https?:\/\//i.test(link)) || (build > 0 && build < 921)) {
         chosen.forEach(function (g) { g.items = g.items.filter(function (it) { return it.key !== "UA"; }); });
     }
     chosen.forEach(function (g) { g.items.forEach(function (it) {
@@ -765,7 +765,7 @@ $parser.hashToUI = function (hash) {
         if (!known[k]) { unknown.push(pair); return; }
         var it = known[k];
         if (it.type === "switch") values[k] = v !== "" && v !== "0";
-        else if (it.type === "tags") values[k] = v.split("+").map(function (x) { try { return decodeURIComponent(x); } catch (e) { return x; } });
+        else if (it.type === "tags") values[k] = v.split("+").filter(Boolean).map(function (x) { try { return decodeURIComponent(x); } catch (e) { return x; } });
         else if (["checkurl", "regex", "regout", "policy", "relay"].indexOf(k) >= 0) { try { values[k] = decodeURIComponent(v); } catch (e) { values[k] = v; } }
         else values[k] = v;
         if ((k === "udp" || k === "tfo") && v === "0") values[k] = "";
@@ -826,146 +826,8 @@ $parser.uiToHash = function (values) {
 
 //beginning 解析器正常使用，調試註釋此部分
 
-function buildNum() {
-    if (typeof $environment === "undefined" || !$environment) return NaN;
-    return Number(String($environment.version || "").split("build")[1]);
-}
-function gate(min) { return buildNum() >= min; }
 /* Quantumult X 的 JavaScriptCore 没有 atob/btoa，Base64 必须纯 JS 实现 */
 var B64_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-function b64decode(s) {
-    s = String(s).replace(/-/g, "+").replace(/_/g, "/").replace(/\s/g, "");
-    while (s.length % 4) s += "=";
-    var bytes = [];
-    for (var i = 0; i < s.length; i += 4) {
-        var a = B64_CHARS.indexOf(s[i]), b = B64_CHARS.indexOf(s[i + 1]);
-        var c = s[i + 2] === "=" ? -1 : B64_CHARS.indexOf(s[i + 2]);
-        var d = s[i + 3] === "=" ? -1 : B64_CHARS.indexOf(s[i + 3]);
-        if (a < 0 || b < 0 || (s[i + 2] !== "=" && c < 0) || (s[i + 3] !== "=" && d < 0)) throw new Error("invalid base64");
-        bytes.push((a << 2) | (b >> 4));
-        if (c >= 0) bytes.push(((b & 15) << 4) | (c >> 2));
-        if (d >= 0) bytes.push(((c & 3) << 6) | d);
-    }
-    try {
-        return decodeURIComponent(bytes.map(function (x) { return "%" + ("0" + x.toString(16)).slice(-2); }).join(""));
-    } catch (e) {
-        return bytes.map(function (x) { return String.fromCharCode(x); }).join("");
-    }
-}
-function b64encode(s) {
-    var utf8 = "", pct = encodeURIComponent(String(s));
-    for (var pi = 0; pi < pct.length; pi++) {
-        if (pct[pi] === "%") { utf8 += String.fromCharCode(parseInt(pct.slice(pi + 1, pi + 3), 16)); pi += 2; }
-        else utf8 += pct[pi];
-    }
-    var out = "";
-    for (var i = 0; i < utf8.length; i += 3) {
-        var a = utf8.charCodeAt(i);
-        var b = i + 1 < utf8.length ? utf8.charCodeAt(i + 1) : -1;
-        var c = i + 2 < utf8.length ? utf8.charCodeAt(i + 2) : -1;
-        out += B64_CHARS[a >> 2];
-        out += B64_CHARS[((a & 3) << 4) | (b < 0 ? 0 : b >> 4)];
-        out += b < 0 ? "=" : B64_CHARS[((b & 15) << 2) | (c < 0 ? 0 : c >> 6)];
-        out += c < 0 ? "=" : B64_CHARS[c & 63];
-    }
-    return out;
-}
-function safeDecode(s) { try { return decodeURIComponent(s); } catch (e) { return s; } }
-
-/* 参数保留原始值，分隔符（+ @ < > ☠️）须字面出现；解码按参数语法选择性进行：
-   in/out 等先按 + 切分再逐项解码，regex 整体解码，replace/pset 按字面 @/+ 切分后解码两侧，
-   rename/rrname 按 + 切分、@ 为字面分隔符且两侧解码，sort 不解码。 */
-function parseAssignments(input, key) {
-    if (!input || !String(input).trim()) return [];
-    var pairs = [], start = 0, separator = -1;
-    for (var i = 0; i <= input.length; i++) {
-        if (input[i] === "\\" && i + 1 < input.length) i++;
-        else if (input[i] === "@" && separator < 0) separator = i;
-        else if (i === input.length || (input[i] === "+" && separator >= 0)) {
-            if (separator <= start) throw new Error("assignment");
-            var source = decodeURIComponent(input.slice(start, separator));
-            var value = decodeURIComponent(input.slice(separator + 1, i)).replace(/\\([+@])/g, "$1");
-            if (key === "pset") {
-                value = value.trim();
-                if (!value || /[,\x00-\x1f\x7f]/.test(value)) throw new Error("assignment");
-            } else {
-                source = source.replace(/，/g, ",");
-                value = value.replace(/，/g, ",");
-            }
-            pairs.push({ pattern: new RegExp(source, key === "pset" ? "" : "gmi"), value: value });
-            start = i + 1;
-            separator = -1;
-        }
-    }
-    return pairs;
-}
-function parseParams(link, content) {
-    link = String(link || "");
-    var remote = /^https?:\/\//i.test(link);
-    var useLink = remote || (buildNum() >= 951 && link.indexOf("#") >= 0);
-    var raw = "";
-    if (useLink) {
-        var hashIdx = link.indexOf("#");
-        if (hashIdx >= 0) raw = link.slice(hashIdx + 1);
-    } else if (content) {
-        var first = String(content).split(/\r?\n/)[0].trim();
-        if (/^#[ \t]*[a-z][\w-]*=/i.test(first)) raw = first.slice(first.indexOf("#") + 1);
-    }
-    var params = {};
-    raw.split("&").forEach(function (pair) {
-        var i = pair.indexOf("=");
-        if (i < 1) return;
-        var k = pair.slice(0, i).trim();
-        if (!(k in params)) params[k] = pair.slice(i + 1);
-    });
-    if (!useLink) { delete params.sfilter; delete params.srename; }
-    var decodeKeys = ["policy", "relay", "checkurl", "alpn", "user-agent", "cert", "tls-verification", "csha", "psha"];
-    decodeKeys.forEach(function (k) {
-        if (params[k] === undefined) return;
-        try { params[k] = decodeURIComponent(params[k]); }
-        catch (e) { params.__error = params.__error || "资源参数编码无效，请检查百分号转义。"; params[k] = ""; }
-    });
-    if (params.policy !== undefined) {
-        params.policy = params.policy.trim();
-        if (/[,\x00-\x1f\x7f]/.test(params.policy)) params.__error = params.__error || "policy 参数无效，请检查策略名称。";
-    }
-    ["regex", "regout", "delreg"].forEach(function (k) {
-        if (params[k] === undefined) return;
-        try { params[k] = decodeURIComponent(params[k]).replace(/，/g, ","); }
-        catch (e) { params.__error = params.__error || "资源参数编码无效，请检查百分号转义。"; params[k] = ""; }
-    });
-    params.__terms = {};
-    ["in", "out", "inhn", "outhn"].forEach(function (k) {
-        if (params[k] === undefined) return;
-        var terms = params[k].split("+").filter(Boolean).map(function (t) {
-            try { return decodeURIComponent(t); }
-            catch (e) { params.__error = params.__error || "资源参数编码无效，请检查百分号转义。"; return ""; }
-        });
-        params.__terms[k] = terms;
-        params[k] = terms.join("+");
-    });
-    ["replace", "pset"].forEach(function (k) {
-        if (!params[k]) return;
-        try { params["__" + k] = parseAssignments(params[k], k); }
-        catch (e) { params.__error = params.__error || (k + " 参数无效，请检查正则、@ 分隔符和目标值。"); }
-    });
-    return params;
-}
-function alpnValue(value) {
-    value = String(value || "").trim();
-    if (!value) return "";
-    if (value === "h2") return "026832";
-    if (value === "http/1.1") return "08687474702f312e31";
-    if (!/^(?:(?:[0-9a-f]{2})+|[0-9a-f]{2}(?::[0-9a-f]{2})+)$/i.test(value)) return null;
-    var hex = value.replace(/:/g, "").toLowerCase();
-    for (var i = 0; i < hex.length;) {
-        var bytes = parseInt(hex.slice(i, i + 2), 16);
-        i += 2 * (1 + bytes);
-        if (!bytes || i > hex.length) return null;
-    }
-    return hex;
-}
-
 var REGIONS = [
     ["🏳️‍🌈", ["流量", "套餐", "剩余", "重置", "到期", "时间", "应急", "过期", "Bandwidth", "expire", "Traffic", "traffic"]],
     ["🇴🇲", ["阿曼", " OM "]],
@@ -1118,6 +980,176 @@ var REGIONS = [
     ["🇬🇫", ["法屬圭亞那", "法属圭亚那"]],
     ["🇹🇹", ["特立尼达和多巴哥", "特立尼達和多巴哥"]],
 ];
+var lastConvertReason = null;
+var PROTOCOL_LABELS = { ss: "Shadowsocks", shadowsocks: "Shadowsocks", ssr: "ShadowsocksR", shadowsocksr: "ShadowsocksR", vmess: "VMess", vless: "VLESS", trojan: "Trojan", anytls: "AnyTLS", http: "HTTP", https: "HTTPS", socks: "SOCKS5", socks5: "SOCKS5", ssocks: "SOCKS5", hysteria2: "Hysteria 2", hy2: "Hysteria 2", mieru: "mieru", mierus: "mieru", tuic: "TUIC", wireguard: "WireGuard", snell: "Snell", hysteria: "Hysteria", naive: "NaiveProxy" };
+var SUPER_SMALL = { a: "ᵃ", b: "ᵇ", c: "ᶜ", d: "ᵈ", e: "ᵉ", f: "ᶠ", g: "ᵍ", h: "ʰ", i: "ⁱ", j: "ʲ", k: "ᵏ", l: "ˡ", m: "ᵐ", n: "ⁿ", o: "ᵒ", p: "ᵖ", q: "ᵒ⃒", r: "ʳ", s: "ˢ", t: "ᵗ", u: "ᵘ", v: "ᵛ", w: "ʷ", x: "ˣ", y: "ʸ", z: "ᙆ" };
+var SMALL_CAPS = { a: "ᴬ", b: "ᴮ", c: "ᒼ", d: "ᴰ", e: "ᴱ", f: "ᶠ", g: "ᴳ", h: "ᴴ", i: "ᴵ", j: "ᴶ", k: "ᴷ", l: "ᴸ", m: "ᴹ", n: "ᴺ", o: "ᴼ", p: "ᴾ", q: "ᴼ̴", r: "ᴿ", s: "ˢ", t: "ᵀ", u: "ᵁ", v: "ᵛ", w: "ᵂ", x: "ˣ", y: "ʸ", z: "ᙆ" };
+var TYPE_LABELS = { shadowsocks: ["ss", "SS"], shadowsocksr: ["ssr", "SR"], vmess: ["vmess", "VM"], vless: ["vless", "VL"], trojan: ["trojan", "TR"], anytls: ["anytls", "AT"], http: ["http", "HT"], socks5: ["socks", "SK"], hysteria2: ["hy2", "HY"], mieru: ["mieru", "MI"] };
+var UNSUPPORTED_SCHEMES = { tuic: "TUIC", wireguard: "WireGuard", snell: "Snell", hysteria: "Hysteria", naive: "NaiveProxy" };
+var notifyQueue = [];
+
+var __doneCalled = false;
+function finish(result) {
+    if (__doneCalled) return;
+    __doneCalled = true;
+    if (typeof $done !== "function") return;
+    var out = {};
+    if (result && typeof result.content === "string") out.content = result.content;
+    if (result && typeof result.error === "string" && result.error) out.error = result.error;
+    if (result && result.info && typeof result.info === "object") {
+        out.info = {};
+        Object.keys(result.info).forEach(function (k) {
+            var v = result.info[k];
+            if (typeof v === "number" && isFinite(v)) out.info[k] = v;
+        });
+    }
+    if (result && result.retry && typeof result.retry.user_agent === "string" && result.retry.user_agent) {
+        out.retry = { user_agent: result.retry.user_agent };
+        if (out.content === undefined && !out.error) out.error = "资源解析需要换 User-Agent 重试，请升级 Quantumult X 后重新添加。";
+    }
+    if (out.content === undefined && !out.error && !out.retry) out.error = "资源解析失败，请检查订阅地址和解析参数。";
+    $done(out);
+}
+try { main(); } catch (e) { finish({ error: "解析失败: " + (e && e.message ? e.message : e) }); }
+
+function buildNum() {
+    if (typeof $environment === "undefined" || !$environment) return NaN;
+    return Number(String($environment.version || "").split("build")[1]);
+}
+function gate(min) { return buildNum() >= min; }
+function b64decode(s) {
+    s = String(s).replace(/-/g, "+").replace(/_/g, "/").replace(/\s/g, "");
+    while (s.length % 4) s += "=";
+    var bytes = [];
+    for (var i = 0; i < s.length; i += 4) {
+        var a = B64_CHARS.indexOf(s[i]), b = B64_CHARS.indexOf(s[i + 1]);
+        var c = s[i + 2] === "=" ? -1 : B64_CHARS.indexOf(s[i + 2]);
+        var d = s[i + 3] === "=" ? -1 : B64_CHARS.indexOf(s[i + 3]);
+        if (a < 0 || b < 0 || (s[i + 2] !== "=" && c < 0) || (s[i + 3] !== "=" && d < 0)) throw new Error("invalid base64");
+        bytes.push((a << 2) | (b >> 4));
+        if (c >= 0) bytes.push(((b & 15) << 4) | (c >> 2));
+        if (d >= 0) bytes.push(((c & 3) << 6) | d);
+    }
+    try {
+        return decodeURIComponent(bytes.map(function (x) { return "%" + ("0" + x.toString(16)).slice(-2); }).join(""));
+    } catch (e) {
+        return bytes.map(function (x) { return String.fromCharCode(x); }).join("");
+    }
+}
+function b64encode(s) {
+    var utf8 = "", pct = encodeURIComponent(String(s));
+    for (var pi = 0; pi < pct.length; pi++) {
+        if (pct[pi] === "%") { utf8 += String.fromCharCode(parseInt(pct.slice(pi + 1, pi + 3), 16)); pi += 2; }
+        else utf8 += pct[pi];
+    }
+    var out = "";
+    for (var i = 0; i < utf8.length; i += 3) {
+        var a = utf8.charCodeAt(i);
+        var b = i + 1 < utf8.length ? utf8.charCodeAt(i + 1) : -1;
+        var c = i + 2 < utf8.length ? utf8.charCodeAt(i + 2) : -1;
+        out += B64_CHARS[a >> 2];
+        out += B64_CHARS[((a & 3) << 4) | (b < 0 ? 0 : b >> 4)];
+        out += b < 0 ? "=" : B64_CHARS[((b & 15) << 2) | (c < 0 ? 0 : c >> 6)];
+        out += c < 0 ? "=" : B64_CHARS[c & 63];
+    }
+    return out;
+}
+function safeDecode(s) { try { return decodeURIComponent(s); } catch (e) { return s; } }
+
+/* 参数保留原始值，分隔符（+ @ < > ☠️）须字面出现；解码按参数语法选择性进行：
+   in/out 等先按 + 切分再逐项解码，regex 整体解码，replace/pset 按字面 @/+ 切分后解码两侧，
+   rename/rrname 按 + 切分、@ 为字面分隔符且两侧解码，sort 不解码。 */
+function parseAssignments(input, key) {
+    if (!input || !String(input).trim()) return [];
+    var pairs = [], start = 0, separator = -1;
+    for (var i = 0; i <= input.length; i++) {
+        if (input[i] === "\\" && i + 1 < input.length) i++;
+        else if (input[i] === "@" && separator < 0) separator = i;
+        else if (i === input.length || (input[i] === "+" && separator >= 0)) {
+            if (separator <= start) throw new Error("assignment");
+            var source = decodeURIComponent(input.slice(start, separator));
+            var value = decodeURIComponent(input.slice(separator + 1, i)).replace(/\\([+@])/g, "$1");
+            if (key === "pset") {
+                value = value.trim();
+                if (!value || /[,\x00-\x1f\x7f]/.test(value)) throw new Error("assignment");
+            } else {
+                source = source.replace(/，/g, ",");
+                value = value.replace(/，/g, ",");
+            }
+            pairs.push({ pattern: new RegExp(source, key === "pset" ? "" : "gmi"), value: value });
+            start = i + 1;
+            separator = -1;
+        }
+    }
+    return pairs;
+}
+function parseParams(link, content) {
+    link = String(link || "");
+    var remote = /^https?:\/\//i.test(link);
+    var useLink = remote || (buildNum() >= 951 && link.indexOf("#") >= 0);
+    var raw = "";
+    if (useLink) {
+        var hashIdx = link.indexOf("#");
+        if (hashIdx >= 0) raw = link.slice(hashIdx + 1);
+    } else if (content) {
+        var first = String(content).split(/\r?\n/)[0].trim();
+        if (/^#[ \t]*[a-z][\w-]*=/i.test(first)) raw = first.slice(first.indexOf("#") + 1);
+    }
+    var params = {};
+    raw.split("&").forEach(function (pair) {
+        var i = pair.indexOf("=");
+        if (i < 1) return;
+        var k = pair.slice(0, i).trim();
+        if (!(k in params)) params[k] = pair.slice(i + 1);
+    });
+    if (!useLink) { delete params.sfilter; delete params.srename; }
+    var decodeKeys = ["policy", "relay", "checkurl", "alpn", "user-agent", "cert", "tls-verification", "csha", "psha"];
+    decodeKeys.forEach(function (k) {
+        if (params[k] === undefined) return;
+        try { params[k] = decodeURIComponent(params[k]); }
+        catch (e) { params.__error = params.__error || "资源参数编码无效，请检查百分号转义。"; params[k] = ""; }
+    });
+    if (params.policy !== undefined) {
+        params.policy = params.policy.trim();
+        if (/[,\x00-\x1f\x7f]/.test(params.policy)) params.__error = params.__error || "policy 参数无效，请检查策略名称。";
+    }
+    ["regex", "regout", "delreg"].forEach(function (k) {
+        if (params[k] === undefined) return;
+        try { params[k] = decodeURIComponent(params[k]).replace(/，/g, ","); }
+        catch (e) { params.__error = params.__error || "资源参数编码无效，请检查百分号转义。"; params[k] = ""; }
+    });
+    params.__terms = {};
+    ["in", "out", "inhn", "outhn"].forEach(function (k) {
+        if (params[k] === undefined) return;
+        var terms = params[k].split("+").filter(Boolean).map(function (t) {
+            try { return decodeURIComponent(t); }
+            catch (e) { params.__error = params.__error || "资源参数编码无效，请检查百分号转义。"; return ""; }
+        });
+        params.__terms[k] = terms;
+        params[k] = terms.join("+");
+    });
+    ["replace", "pset"].forEach(function (k) {
+        if (!params[k]) return;
+        try { params["__" + k] = parseAssignments(params[k], k); }
+        catch (e) { params.__error = params.__error || (k + " 参数无效，请检查正则、@ 分隔符和目标值。"); }
+    });
+    return params;
+}
+function alpnValue(value) {
+    value = String(value || "").trim();
+    if (!value) return "";
+    if (value === "h2") return "026832";
+    if (value === "http/1.1") return "08687474702f312e31";
+    if (!/^(?:(?:[0-9a-f]{2})+|[0-9a-f]{2}(?::[0-9a-f]{2})+)$/i.test(value)) return null;
+    var hex = value.replace(/:/g, "").toLowerCase();
+    for (var i = 0; i < hex.length;) {
+        var bytes = parseInt(hex.slice(i, i + 2), 16);
+        i += 2 * (1 + bytes);
+        if (!bytes || i > hex.length) return null;
+    }
+    return hex;
+}
+
 function regionFlag(name, mode) {
     for (var i = 0; i < REGIONS.length; i++) {
         for (var j = 0; j < REGIONS[i][1].length; j++) {
@@ -1275,7 +1307,6 @@ function commonFields(params, udpDefault) {
     return f;
 }
 function merge(dst, src) { Object.keys(src).forEach(function (k) { dst[k] = src[k]; }); return dst; }
-var lastConvertReason = null;
 function failConvert(reason) { lastConvertReason = reason; return null; }
 function validServerHost(host) {
     host = String(host || "");
@@ -1917,7 +1948,6 @@ function nodeGateSkip(line) {
     if (/gecko-password=/.test(line) && b < 969) return "Gecko 需要 build 969+";
     return null;
 }
-var PROTOCOL_LABELS = { ss: "Shadowsocks", shadowsocks: "Shadowsocks", ssr: "ShadowsocksR", shadowsocksr: "ShadowsocksR", vmess: "VMess", vless: "VLESS", trojan: "Trojan", anytls: "AnyTLS", http: "HTTP", https: "HTTPS", socks: "SOCKS5", socks5: "SOCKS5", ssocks: "SOCKS5", hysteria2: "Hysteria 2", hy2: "Hysteria 2", mieru: "mieru", mierus: "mieru", tuic: "TUIC", wireguard: "WireGuard", snell: "Snell", hysteria: "Hysteria", naive: "NaiveProxy" };
 function protocolLabel(raw, line) {
     var m = String(raw || "").replace(/^[\s\ufeff]+/, "").match(/^([a-z0-9+.-]+):\/\//i) || String(raw || "").match(/^\s*-?\s*(?:name:[^\n]*\n\s*)?type:\s*([a-z0-9-]+)/im) || String(line || "").match(/^([a-z0-9]+)\s*=/i) || String(raw || "").match(/^[^=]+=\s*([a-z0-9-]+)\s*,/i);
     var k = m ? m[1].toLowerCase() : "";
@@ -2309,8 +2339,6 @@ function processRules(content, params, isFilter, report) {
 
 
 /* ---- 长尾补齐：字形/占位符/脚本/排序分组 ---- */
-var SUPER_SMALL = { a: "ᵃ", b: "ᵇ", c: "ᶜ", d: "ᵈ", e: "ᵉ", f: "ᶠ", g: "ᵍ", h: "ʰ", i: "ⁱ", j: "ʲ", k: "ᵏ", l: "ˡ", m: "ᵐ", n: "ⁿ", o: "ᵒ", p: "ᵖ", q: "ᵒ⃒", r: "ʳ", s: "ˢ", t: "ᵗ", u: "ᵘ", v: "ᵛ", w: "ʷ", x: "ˣ", y: "ʸ", z: "ᙆ" };
-var SMALL_CAPS = { a: "ᴬ", b: "ᴮ", c: "ᒼ", d: "ᴰ", e: "ᴱ", f: "ᶠ", g: "ᴳ", h: "ᴴ", i: "ᴵ", j: "ᴶ", k: "ᴷ", l: "ᴸ", m: "ᴹ", n: "ᴺ", o: "ᴼ", p: "ᴾ", q: "ᴼ̴", r: "ᴿ", s: "ˢ", t: "ᵀ", u: "ᵁ", v: "ᵛ", w: "ᵂ", x: "ˣ", y: "ʸ", z: "ᙆ" };
 function glyphLetter(ch, style) {
     var up = ch.toUpperCase(), lo = ch.toLowerCase(), code = up.charCodeAt(0) - 65;
     if (code < 0 || code > 25) return ch;
@@ -2347,7 +2375,6 @@ function applyPtn(text, style) {
     return String(text).toLowerCase().replace(/[a-z]/g, function (c) { return glyphLetter(c, style); });
 }
 function applyNpt(text, style) { return String(text).replace(/[0-9]/g, function (c) { return glyphDigit(c, style); }); }
-var TYPE_LABELS = { shadowsocks: ["ss", "SS"], shadowsocksr: ["ssr", "SR"], vmess: ["vmess", "VM"], vless: ["vless", "VL"], trojan: ["trojan", "TR"], anytls: ["anytls", "AT"], http: ["http", "HT"], socks5: ["socks", "SK"], hysteria2: ["hy2", "HY"], mieru: ["mieru", "MI"] };
 function nodeTypeOf(line) { var m = String(line).match(/^([a-z0-9]+)\s*=/i); return m ? m[1].toLowerCase() : ""; }
 function typeGlyph(label, style, short) {
     var text = label.toLowerCase();
@@ -2879,7 +2906,6 @@ function convertMieru(uri, params) {
     if (f["udp-relay"] === "true") f["udp-over-tcp"] = "true";
     return nodeLine("mieru", m[1].slice(at + 1), q.port, f, safeDecode(m[3] || "") || q.profile);
 }
-var UNSUPPORTED_SCHEMES = { tuic: "TUIC", wireguard: "WireGuard", snell: "Snell", hysteria: "Hysteria", naive: "NaiveProxy" };
 
 /* ---- 重写/分流转换：Surge 模块 / Loon 插件 / Map Local / jsonjq ---- */
 function jqQuote(expr) { return "'" + String(expr).replace(/'/g, "'\\''") + "'"; }
@@ -3215,13 +3241,13 @@ function flowInfo(info, params) {
 }
 
 
-var notifyQueue = [];
 function notifyOnce(title, body, openUrl, critical) { notifyQueue.push({ title: title, body: body, openUrl: openUrl, critical: !!critical }); }
 function addResourceUrl(resources) {
     return "quantumult-x:///add-resource?remote-resource=" + encodeURIComponent(JSON.stringify(resources));
 }
 function flushNotify(params, resource, summary) {
     if (typeof $notify !== "function") return;
+    var notify = function () { try { $notify.apply(null, arguments); } catch (e) { /* 通知失败不影响解析结果 */ } };
     var tag = String(resource.tag || "资源");
     if (/(?:[a-z][\w+.-]*(?::\/\/|%3a%2f%2f)|(?:password|token|secret|uuid|auth|key)\s*(?:=|%3d))/i.test(tag) || tag === resource.link) tag = "资源";
     tag = Array.from(tag.replace(/[\x00-\x1f\x7f]/g, " ").trim()).slice(0, 40).join("") || "资源";
@@ -3260,7 +3286,7 @@ function flushNotify(params, resource, summary) {
         return tail ? out + "\n\n" + tail : out;
     }
     if (params.cnt === "1" && summary && !notifyQueue.some(function (n) { return n.openUrl; })) {
-        $notify(summary.title, tag + (summary.count ? " | " + summary.count : ""), withDbg(summary.body || "", summary));
+        notify(summary.title, tag + (summary.count ? " | " + summary.count : ""), withDbg(summary.body || "", summary));
         return;
     }
     var critical = notifyQueue.some(function (n) { return n.critical || /^❌/.test(n.title); });
@@ -3273,13 +3299,13 @@ function flushNotify(params, resource, summary) {
         var title = summary && summary.title && notifyQueue.every(function (n) { return !n.openUrl; }) ? summary.title : first.title;
         var subtitle = tag + (summary && summary.count ? " | " + summary.count : "");
         var opts = first.openUrl && !(buildNum() < 670) ? { "open-url": first.openUrl } : undefined;
-        if (opts) $notify(title, subtitle, withDbg(body, summary, true), opts);
-        else $notify(title, subtitle, withDbg(body, summary));
+        if (opts) notify(title, subtitle, withDbg(body, summary, true), opts);
+        else notify(title, subtitle, withDbg(body, summary));
         return;
     }
     if (summary && (params.ntf === "1" || summary.force)) {
-        if (summary.openUrl && !(buildNum() < 670)) $notify(summary.title, tag + (summary.count ? " | " + summary.count : ""), withDbg(summary.body || "", summary, true), { "open-url": summary.openUrl });
-        else $notify(summary.title, tag + (summary.count ? " | " + summary.count : ""), withDbg(summary.body || "", summary, !!summary.openUrl));
+        if (summary.openUrl && !(buildNum() < 670)) notify(summary.title, tag + (summary.count ? " | " + summary.count : ""), withDbg(summary.body || "", summary, true), { "open-url": summary.openUrl });
+        else notify(summary.title, tag + (summary.count ? " | " + summary.count : ""), withDbg(summary.body || "", summary, !!summary.openUrl));
     }
 }
 function isModuleContent(content, params) {
@@ -3619,7 +3645,7 @@ function main() {
     var inRetry = !!(resource.user_agent && resource.user_agent.length);
     function uaRetry() {
         var agent = params["user-agent"] || "Shadowrocket/3218 CFNetwork/3860.600.12 Darwin/25.5.0 iPhone18,1";
-        $done({ retry: { user_agent: agent } });
+        finish({ retry: { user_agent: agent } });
     }
     var paramError = params.__error || "";
     if (!paramError && ((params.ptn !== undefined && params.ptn !== "" && !/^[0-8]$/.test(params.ptn)) ||
@@ -3638,12 +3664,12 @@ function main() {
             flushNotify(params, resource, type === "filter" || type === "rewrite"
                 ? { title: "❌ 资源参数无效", count: "", body: "" }
                 : { title: "❌ 节点导入失败", count: "已导入 0 条", body: "" });
-            $done({ error: paramError });
+            finish({ error: paramError });
             return;
         }
         if (!params.relay && !params.dst) {
             var prof = profileResources(content, params, resource);
-            if (prof) { flushNotify(params, resource, { count: prof.count }); $done({ content: prof.content, info: prof.info }); return; }
+            if (prof) { flushNotify(params, resource, { count: prof.count }); finish({ content: prof.content, info: prof.info }); return; }
         }
         var trimmed = content.trim();
         if (/^shadowrocket:\/\/add\/sub:\/\//i.test(trimmed) && (type === "server" || !type)) {
@@ -3654,7 +3680,7 @@ function main() {
             notifyOnce("ℹ️ 疑似节点订阅链接", buildNum() < 670 ? "请复制订阅地址并手动添加到节点资源。" : "点按通知，在节点资源添加页确认订阅地址。",
                 addResourceUrl({ server_remote: [subUrl + ", opt-parser=true, tag=" + (remark || ("扫码订阅-" + Date.now()))] }));
             flushNotify(params, resource);
-            $done({ content: "", info: {} });
+            finish({ content: "", info: {} });
             return;
         }
         if (/^https?:\/\/[^\r\n]+$/.test(trimmed) && (type === "server" || !type) && !params.dst && !params.type) {
@@ -3675,7 +3701,7 @@ function main() {
             var hasPort = /:\d+$/.test(endpoint) || /^\[[0-9a-f:.]+\]:\d+$/i.test(endpoint);
             if ((atIdx >= 0 && authority.slice(0, atIdx).indexOf(":") >= 0) || (atIdx < 0 && hasPort)) {
                 flushNotify(params, resource, { title: "✅ 节点导入成功", count: "已导入 1 条", body: params.cnt === "1" ? trimmed : "" });
-                $done({ content: trimmed, info: {} });
+                finish({ content: trimmed, info: {} });
                 return;
             }
             if (atIdx >= 0 && authority.slice(0, atIdx).indexOf(":") < 0 && remote && buildNum() >= 921 && !inRetry && params.UA !== "0") { uaRetry(); return; }
@@ -3683,7 +3709,7 @@ function main() {
             var url = addResourceUrl({ server_remote: [trimmed + ", opt-parser=true, tag=扫码订阅-" + Date.now()] });
             notifyOnce("ℹ️ 疑似节点订阅链接", buildNum() < 670 ? "请复制订阅地址并手动添加到节点资源。" : "点按通知，在节点资源添加页确认订阅地址。", url);
             flushNotify(params, resource);
-            $done({ content: "", info: {} });
+            finish({ content: "", info: {} });
             return;
         }
         /* type/dst 声明的资源方向与添加分类不一致时引导重新添加；
@@ -3730,7 +3756,7 @@ function main() {
                 notifyOnce(isServerCat ? "⚠️ 节点未导入" : "⚠️ 资源添加类型有误",
                     "点按通知，在正确的资源分类中添加。", addResourceUrl(resW));
                 flushNotify(params, resource);
-                $done({ content: "", info: {} });
+                finish({ content: "", info: {} });
                 return;
             }
         }
@@ -3741,19 +3767,19 @@ function main() {
             var res = {}; res[key] = [target + ", opt-parser=true, tag=重新添加的资源"];
             notifyOnce("ℹ️ Loon 导入链接", "点按通知，按对应分类添加资源。", addResourceUrl(res));
             flushNotify(params, resource);
-            $done({ content: "", info: {} });
+            finish({ content: "", info: {} });
             return;
         }
         if ((type === "filter" || type === "rewrite") && !trimmed) {
             notifyOnce("❌ 订阅返回空内容", "请检查订阅地址和提供方的返回内容。", undefined, true);
             flushNotify(params, resource, { title: "❌ 订阅返回空内容", count: "", body: "" });
-            $done({ error: "订阅返回空内容。请检查订阅地址和提供方的返回内容。" });
+            finish({ error: "订阅返回空内容。请检查订阅地址和提供方的返回内容。" });
             return;
         }
         if ((type === "filter" || type === "rewrite" || inRetry) && /^\s*<(?:!doctype|html|head|body)[\s>]/i.test(content)) {
             notifyOnce("❌ 订阅返回网页", "请检查订阅是否有效，或确认提供方要求的 User-Agent。", undefined, true);
             flushNotify(params, resource, { title: "❌ 订阅返回网页", count: "", body: "" });
-            $done({ error: "订阅返回网页。请检查订阅是否有效，或确认提供方要求的 User-Agent。" });
+            finish({ error: "订阅返回网页。请检查订阅是否有效，或确认提供方要求的 User-Agent。" });
             return;
         }
         if (type === "filter" && !["in", "out", "regex", "regout", "replace", "pset", "fcr", "via"].some(function (k) { return params[k] !== undefined && params[k] !== ""; }) && /^RULE-SET\s*,\s*https?:\/\//im.test(content) && content.split(/\r?\n/).map(function (r) { return r.trim(); }).filter(Boolean).every(function (r) { return /^RULE-SET\s*,/i.test(r) || r[0] === "#"; })) {
@@ -3767,7 +3793,7 @@ function main() {
             notifyOnce("ℹ️ 检测到远程规则集", "发现 " + rsRows.length + " 条 RULE-SET 引用。点按通知，按列出的顺序确认添加。",
                 addResourceUrl({ filter_remote: rsEntries }));
             flushNotify(params, resource, { count: "保留 " + restResult.rows.length + " 条" });
-            $done({ content: restResult.rows.join("\n"), info: {} });
+            finish({ content: restResult.rows.join("\n"), info: {} });
             return;
         }
         if (type === "filter" || type === "rewrite") {
@@ -3776,14 +3802,14 @@ function main() {
                 if (result.error) {
                     notifyOnce("❌ 未导入" + (type === "filter" ? "分流" : "重写") + "规则", result.error, undefined, true);
                     flushNotify(params, resource, { title: "❌ 未导入规则", count: "保留 0 条", body: "" });
-                    $done({ error: result.error });
+                    finish({ error: result.error });
                     return;
                 }
                 if (report.urlRegexReject && !result.rows.length && !report.failures.length && !report.filtered) {
                     var urlRx = content.split(/\r?\n/).map(function (r) { return r.trim(); }).filter(Boolean);
                     var rxVal = urlRx.length === 1 ? (urlRx[0].split(",")[1] || "").trim() : "";
                     if (rxVal && /^[\x20-\x7e]+$/.test(rxVal) && !/^[*+?]/.test(rxVal)) {
-                        $done({ error: "拒绝正则请通过重写资源导入。" });
+                        finish({ error: "拒绝正则请通过重写资源导入。" });
                         return;
                     }
                 }
@@ -3791,7 +3817,7 @@ function main() {
                 if (report.unrecognized) {
                     notifyOnce("❌ 无法识别资源内容", "请核对资源地址、返回格式和解析参数。", undefined, true);
                     flushNotify(params, resource, { title: "❌ 无法识别资源内容", count: "", body: "", formatLabel: report.formatLabel, noDbg: true });
-                    $done({ error: "无法识别资源内容。请核对资源地址、返回格式和解析参数。" });
+                    finish({ error: "无法识别资源内容。请核对资源地址、返回格式和解析参数。" });
                     return;
                 }
                 var hostRow = result.rows.filter(function (r) { return /^hostname\s*=/i.test(r); })[0];
@@ -3876,15 +3902,15 @@ function main() {
                 if (type === "rewrite" && !result.rows.length && (params.type === "module" || params.dst === "rewrite")) {
                     notifyOnce("❌ 未导入重写规则", "未识别到可导入的规则。", undefined, true);
                     flushNotify(params, resource, { title: "❌ 未导入重写规则", count: "保留 0 条", body: "" });
-                    $done({ error: "资源中没有可导入的规则。" });
+                    finish({ error: "资源中没有可导入的规则。" });
                     return;
                 }
                 flushNotify(params, resource, summary);
                 if (!result.rows.length && report.failures.length && !(type === "filter" && report.filtered > 0)) {
-                    $done({ error: "未能导入规则，共跳过 " + report.failures.length + " 条。请查看解析通知。" });
+                    finish({ error: "未能导入规则，共跳过 " + report.failures.length + " 条。请查看解析通知。" });
                     return;
                 }
-                $done({ content: result.rows.join("\n"), info: {} });
+                finish({ content: result.rows.join("\n"), info: {} });
                 return;
             }
         }
@@ -3901,25 +3927,25 @@ function main() {
         var nodes = parseNodes(content, params, resource.tag || "");
         if (parseNodes.fatalError) {
             flushNotify(params, resource, { title: "❌ 节点导入失败", count: "已导入 0 条", body: parseNodes.fatalBody || ("1️⃣ " + parseNodes.fatalError), force: true });
-            $done({ error: parseNodes.fatalError });
+            finish({ error: parseNodes.fatalError });
             return;
         }
         if (!nodes.length && parseNodes.emptyOK) {
             flushNotify(params, resource, { count: "已导入 0 条" });
-            $done({ content: "", info: parseNodes.lastInfo || {} });
+            finish({ content: "", info: parseNodes.lastInfo || {} });
             return;
         }
         if (parseNodes.clashError) {
             notifyOnce("❌ 节点导入失败", "节点解析中断，请检查资源格式与解析参数。", undefined, true);
             notifyOnce("❌ 节点导入失败", "无法读取 Clash 的 proxies 列表，请检查源配置。", undefined, true);
             flushNotify(params, resource, { title: "❌ 节点导入失败", count: "已导入 0 条", body: "" });
-            $done({ error: "节点解析中断，请检查资源格式与解析参数。" });
+            finish({ error: "节点解析中断，请检查资源格式与解析参数。" });
             return;
         }
         if (params.__error) {
             notifyOnce("❌ 节点导入失败", params.__error, undefined, true);
             flushNotify(params, resource, { title: "❌ 节点导入失败", count: "已导入 0 条", body: "" });
-            $done({ error: params.__error });
+            finish({ error: params.__error });
             return;
         }
         var issues = parseNodes.issues || [];
@@ -3927,11 +3953,11 @@ function main() {
         var counts = parseNodes.counts || {};
         if (!nodes.length && parseNodes.providerGuide) {
             flushNotify(params, resource, { count: "已导入 0 条" });
-            $done({ content: "", info: {} });
+            finish({ content: "", info: {} });
             return;
         }
         if (!nodes.length && /^proxies:\s*\[\]\s*$/m.test(content)) {
-            $done({ content: "", info: {} });
+            finish({ content: "", info: {} });
             return;
         }
         if (!nodes.length) {
@@ -3941,7 +3967,7 @@ function main() {
                 var gbody = formatIssueGroups(issues, 2);
                 if (gbody) fbody += "\n" + gbody.replace(/^[1-9]️⃣/gm, function (m) { return (Number(m[0]) + 1) + "️⃣"; });
                 flushNotify(params, resource, { title: "⚠️ 筛选后无节点", count: "已导入 0 条 | 未导入 " + skipped + " 条 | 筛除 " + counts.filtered + " 条", body: fbody, force: true });
-                $done({ content: "", info: {} });
+                finish({ content: "", info: {} });
                 return;
             }
             var rawTrim = content.trim();
@@ -3951,7 +3977,7 @@ function main() {
             if (!skipped && parseNodes.rawCount > 0) {
                 var fcount = counts.filtered || parseNodes.rawCount;
                 flushNotify(params, resource, { title: "ℹ️ 筛选后无节点", count: "已导入 0 条 | 筛除 " + fcount + " 条", body: "1️⃣ 请检查节点筛选参数。", force: params.ntf === "1" || params.cnt === "1" });
-                $done({ content: "", info: {} });
+                finish({ content: "", info: {} });
                 return;
             }
             if (!skipped && remote && buildNum() >= 921 && !inRetry && params.UA !== "0" && (type === "server" || !type)) { uaRetry(); return; }
@@ -3965,7 +3991,7 @@ function main() {
                 }
             }
             flushNotify(params, resource, { title: "❌ 节点导入失败", count: "已导入 0 条" + (skipped ? " | 未导入 " + skipped + " 条" : ""), body: formatIssueGroups(issues), flowLine: failFlow, force: true });
-            $done({ error: skipped ? "未能导入节点，共跳过 " + skipped + " 条。请查看解析通知。" : "资源中没有可导入的节点。" });
+            finish({ error: skipped ? "未能导入节点，共跳过 " + skipped + " 条。请查看解析通知。" : "资源中没有可导入的节点。" });
             return;
         }
         if (params.relay) {
@@ -3977,7 +4003,7 @@ function main() {
                 return "host-suffix," + host + "," + params.relay;
             });
             flushNotify(params, resource, { title: "✅ 代理链规则生成成功", count: "已生成 " + relayRows.length + " 条", body: nodes.join("\n") });
-            $done({ content: relayRows.join("\n"), info: {} });
+            finish({ content: relayRows.join("\n"), info: {} });
             return;
         }
         var flowParamInfo = params.flow ? flowInfo(null, params) : undefined;
@@ -4021,13 +4047,9 @@ function main() {
         var resultInfo = {};
         if (info) Object.keys(info).forEach(function (k) { if (k !== "total_bytes") resultInfo[k] = info[k]; });
         var outResult = { content: b64encode(nodes.join("\n")), info: resultInfo };
-        $done(outResult);
+        finish(outResult);
     } catch (e) {
-        $done({ error: "解析失败: " + (e && e.message ? e.message : e) });
+        finish({ error: "解析失败: " + (e && e.message ? e.message : e) });
     }
 }
 
-try { main(); } catch (e) { $done({ error: "解析失败: " + (e && e.message ? e.message : e) }); }
-if (typeof module !== "undefined" && module.exports) {
-    module.exports = { parseParams: parseParams, convertURI: convertURI, parseNodes: parseNodes, processRules: processRules, processRules2: processRules2, parseYAML: parseYAML, applyPtn: applyPtn, applyNpt: applyNpt, b64encode: b64encode, b64decode: b64decode };
-}

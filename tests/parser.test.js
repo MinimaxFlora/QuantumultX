@@ -5,21 +5,20 @@ import vm from "node:vm";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-// The parser ships as a plain Quantumult X script without ESM exports,
-// so load it through a CommonJS-style module shim instead of importing it.
+// The parser ships as a plain Quantumult X script without any exports,
+// so load it in a vm context and read its top-level functions from there.
 const parserPath = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "scripts", "resource-parser.js");
-const parserModule = { exports: {} };
-globalThis.module = parserModule;
-globalThis.$resource = { type: "server", link: "", content: "", tag: "", info: {} };
-globalThis.$done = () => {};
-try {
-    vm.runInThisContext(fs.readFileSync(parserPath, "utf8"), { filename: parserPath });
-} finally {
-    delete globalThis.module;
-    delete globalThis.$resource;
-    delete globalThis.$done;
-}
-const parser = parserModule.exports;
+const parserSandbox = {
+    $resource: { type: "server", link: "", content: "", tag: "", info: {} },
+    $done: () => {},
+    console
+};
+parserSandbox.globalThis = parserSandbox;
+vm.createContext(parserSandbox);
+vm.runInContext(fs.readFileSync(parserPath, "utf8"), parserSandbox, { filename: parserPath });
+const parser = Object.assign({}, parserSandbox, {
+    processRules: (...args) => [...parserSandbox.processRules(...args)]
+});
 
 const ss = "ss://" + Buffer.from("aes-256-gcm:pass123").toString("base64") + "@hk.example.com:8388#香港 01";
 const vmess = "vmess://" + Buffer.from(JSON.stringify({ v: "2", ps: "日本 01", add: "jp.example.com", port: "443", id: "11111111-2222-3333-4444-555555555555", aid: "0", scy: "auto", net: "ws", host: "cdn.example.com", path: "/ws", tls: "tls", sni: "cdn.example.com" })).toString("base64");
